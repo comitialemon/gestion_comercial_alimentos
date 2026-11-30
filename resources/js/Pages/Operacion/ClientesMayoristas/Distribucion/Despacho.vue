@@ -11,6 +11,7 @@ const props = defineProps({
     pedidosEnTransportadora: { type: Array, default: () => [] },
     pedidosRecibidos:        { type: Array, default: () => [] },
     transportadoras:         { type: Array, default: () => [] },
+    fechasAbiertas:          { type: Array, default: () => [] },  // ✅ NUEVO
 })
 
 const toast = inject('toast')
@@ -31,7 +32,7 @@ const actualizando = ref(false)
 const actualizar = () => {
     if (actualizando.value) return
     router.reload({
-        only: ['pedidosEnDistribucion', 'pedidosEnTransportadora', 'pedidosRecibidos', 'transportadoras'],
+        only: ['pedidosEnDistribucion', 'pedidosEnTransportadora', 'pedidosRecibidos', 'transportadoras', 'fechasAbiertas'],
         onStart: () => { actualizando.value = true },
         onFinish: () => { actualizando.value = false },
         onSuccess: () => toast?.success('Actualizado', 'Datos refrescados correctamente'),
@@ -48,6 +49,7 @@ const crearGuiaVacia = () => ({
     transportadoraObj: null,
     numero_guia: '',
     costo_envio: 0,
+    id_fecha_envio: null,   // ✅ NUEVO: IdFecha
     observacion: '',
 })
 
@@ -150,7 +152,9 @@ const limpiarFiltros = () => { filtros.q = ''; filtros.fechaEntrega = '' }
 // ==================== MODAL DESPACHO: ABRIR/CERRAR ====================
 const abrirModalEstado = (pedido) => {
     pedidoSeleccionado.value = pedido
-    guias.value = [crearGuiaVacia()]
+    const guia = crearGuiaVacia()
+    guia.id_fecha_envio = props.fechasAbiertas[0]?.IdFecha || null
+    guias.value = [guia]
     guiasAutocomplete.value = [{ resultados: [], indiceActivo: -1, dropdownStyle: {} }]
     guiaInputRefs.value = []
     modalEstadoVisible.value = true
@@ -163,7 +167,9 @@ const cerrarModalEstado = () => {
 }
 
 const agregarFilaGuia = () => {
-    guias.value.push(crearGuiaVacia())
+    const guia = crearGuiaVacia()
+    guia.id_fecha_envio = props.fechasAbiertas[0]?.IdFecha || null
+    guias.value.push(guia)
     guiasAutocomplete.value.push({ resultados: [], indiceActivo: -1, dropdownStyle: {} })
     nextTick(() => {
         const idx = guias.value.length - 1
@@ -266,6 +272,10 @@ const confirmarCambioEstado = async () => {
         toast?.warning('Atención', 'Agrega al menos una guía con transportadora.')
         return
     }
+    if (guiasValidas.some(g => !g.id_fecha_envio)) {
+        toast?.warning('Atención', 'Selecciona la fecha de envío real en todas las guías.')
+        return
+    }
 
     const payload = {
         modo: 'despacho',
@@ -274,6 +284,7 @@ const confirmarCambioEstado = async () => {
             id_transportadora: g.transportadoraObj.IdTransportadora,
             numero_guia: g.numero_guia || null,
             costo_envio: Number(g.costo_envio) || 0,
+            id_fecha_envio: g.id_fecha_envio || null,   // ✅ NUEVO
             observacion: g.observacion || null,
         })),
     }
@@ -632,6 +643,9 @@ onUnmounted(() => {
                                         <div v-for="e in p.envios" :key="e.IdEnvio" class="border-l-2 border-primary-300 pl-2">
                                             <p class="text-[10px] font-bold text-primary-700">{{ e.transportadora?.identificador?.Nombre || 'Sin transportadora' }}</p>
                                             <p class="text-[9px] text-gray-500">Guía: {{ e.NumeroGuia || '-' }} | Bs. {{ e.CostoEnvio || '0.00' }}</p>
+                                            <p v-if="e.fecha_envio?.Fecha" class="text-[9px] text-gray-600">
+                                                <i class="fas fa-calendar-day mr-0.5"></i> Envío: {{ formatoFecha(e.fecha_envio.Fecha) }}
+                                            </p>
                                             <p v-if="e.Observaciones" class="text-[9px] text-gray-400 italic">Obs: {{ e.Observaciones }}</p>
                                             <p v-if="tabActiva === 'recibidos' && e.FechaEntregaReal" class="text-[9px] text-emerald-600 font-bold">
                                                 <i class="fas fa-check-circle mr-0.5"></i> {{ formatoFechaHora(e.FechaEntregaReal) }}
@@ -712,6 +726,9 @@ onUnmounted(() => {
                                                 <div v-for="e in p.envios" :key="e.IdEnvio" class="border-l-2 border-primary-300 pl-2">
                                                     <div class="font-bold text-primary-700 text-[11px]">{{ e.transportadora?.identificador?.Nombre || 'Sin transportadora' }}</div>
                                                     <div class="text-[9px] text-gray-500">Guía: {{ e.NumeroGuia || '-' }} | Bs. {{ e.CostoEnvio || '0.00' }}</div>
+                                                    <div v-if="e.fecha_envio?.Fecha" class="text-[9px] text-gray-600">
+                                                        <i class="fas fa-calendar-day mr-0.5"></i> Envío: {{ formatoFecha(e.fecha_envio.Fecha) }}
+                                                    </div>
                                                     <div v-if="e.Observaciones" class="text-[9px] text-gray-400 italic">Obs: {{ e.Observaciones }}</div>
                                                     <div v-if="tabActiva === 'recibidos' && e.FechaEntregaReal" class="text-[9px] text-emerald-600 font-bold">
                                                         <i class="fas fa-check-circle mr-0.5"></i> {{ formatoFechaHora(e.FechaEntregaReal) }}
@@ -737,7 +754,7 @@ onUnmounted(() => {
                                                     <i class="fas fa-truck text-[9px]"></i> A Transportadora
                                                 </button>
                                                 <span v-else class="text-[10px] text-gray-400 italic font-medium px-2">
-                                                    <i class="fas fa-store text-gray-400 mr-1"></i> Reparto 
+                                                    <i class="fas fa-store text-gray-400 mr-1"></i> Reparto
                                                 </span>
                                             </template>
 
@@ -826,6 +843,21 @@ onUnmounted(() => {
                                     class="w-full border border-gray-300 rounded-md px-2.5 py-1.5 text-base sm:text-sm outline-none focus:border-primary-500"
                                     placeholder="0.00" />
                             </div>
+                        </div>
+
+                        <!-- ✅ NUEVO: Selector de fecha de envío real (solo fechas abiertas) -->
+                        <div class="mt-2">
+                            <label class="text-[10px] text-gray-500 font-medium block mb-0.5">Fecha de envío real *</label>
+                            <select v-model.number="g.id_fecha_envio"
+                                class="w-full border border-gray-300 rounded-md px-2.5 py-1.5 text-base sm:text-sm outline-none focus:border-primary-500 bg-white">
+                                <option :value="null" disabled>Selecciona una fecha...</option>
+                                <option v-for="f in fechasAbiertas" :key="f.IdFecha" :value="f.IdFecha">
+                                    {{ formatoFecha(f.Fecha) }}
+                                </option>
+                            </select>
+                            <p class="text-[9px] text-gray-400 mt-0.5">
+                                Solo se muestran fechas abiertas del sistema.
+                            </p>
                         </div>
 
                         <div class="mt-2">

@@ -40,6 +40,10 @@ const cargarClientes = async () => {
             clientes.value = (data.data || []).map(c => ({
                 ...c,
                 DiasGratis: Array.isArray(c.DiasGratis) ? c.DiasGratis.map(Number) : [],
+                // ✅ Normalizar PrecioCobro como número
+                PrecioCobro: c.PrecioCobro !== undefined && c.PrecioCobro !== null
+                    ? Number(c.PrecioCobro)
+                    : 0,
             }))
         } else {
             clientes.value = []
@@ -75,6 +79,10 @@ const guardar = async () => {
             clientes: clientes.value.map(c => ({
                 IdIdentificador: c.IdIdentificador,
                 DiasGratis: c.DiasGratis,
+                // ✅ Enviar PrecioCobro (0 si está vacío o null)
+                PrecioCobro: (c.PrecioCobro === null || c.PrecioCobro === '' || isNaN(c.PrecioCobro))
+                    ? 0
+                    : Number(c.PrecioCobro),
             })),
         }
         const { data } = await axios.post('/operacion/pedidos/clientes-mayoristas/envios-gratis/guardar', payload)
@@ -102,6 +110,7 @@ watch(grupoSeleccionado, () => cargarClientes())
 // ==================== CONTADOR ====================
 const totalConDias = computed(() => clientes.value.filter(c => c.DiasGratis.length > 0).length)
 const totalSinDias = computed(() => clientes.value.filter(c => c.DiasGratis.length === 0).length)
+const totalConCobro = computed(() => clientes.value.filter(c => Number(c.PrecioCobro) > 0).length)
 
 // ==================== LIFECYCLE ====================
 onMounted(() => {
@@ -122,7 +131,7 @@ onMounted(() => {
                         </div>
                         <div>
                             <h1 class="text-base lg:text-lg font-bold text-gray-800">Envíos Gratis por Cliente</h1>
-                            <p class="text-xs text-gray-500">Configura qué días de la semana el envío es gratis</p>
+                            <p class="text-xs text-gray-500">Configura qué días de la semana el envío es gratis y el monto de cobro en días no gratis</p>
                         </div>
                     </div>
                     <div class="flex items-center gap-2">
@@ -144,7 +153,7 @@ onMounted(() => {
                     <i class="fas fa-info-circle text-blue-500 text-sm flex-shrink-0 mt-0.5"></i>
                     <div class="text-xs text-blue-700">
                         <p class="font-medium mb-0.5">¿Cómo funciona?</p>
-                        <p>Marca los días en que el envío es <strong>GRATIS</strong> para cada cliente. Los días <strong>no marcados</strong> se cobrará el envío al momento del despacho.</p>
+                        <p>Marca los días en que el envío es <strong>GRATIS</strong> para cada cliente. En los días <strong>no marcados</strong> se cobrará el monto de envío configurado. Si el monto es <strong>0</strong>, el envío será gratis siempre.</p>
                     </div>
                 </div>
 
@@ -171,7 +180,8 @@ onMounted(() => {
                         <span class="text-[11px] text-gray-500 px-2">
                             <b>{{ clientes.length }}</b> cliente(s) ·
                             <span class="text-emerald-600 font-bold">{{ totalConDias }}</span> con días ·
-                            <span class="text-gray-400">{{ totalSinDias }}</span> sin días
+                            <span class="text-gray-400">{{ totalSinDias }}</span> sin días ·
+                            <span class="text-amber-600 font-bold">{{ totalConCobro }}</span> con cobro
                         </span>
                     </div>
                 </div>
@@ -207,6 +217,10 @@ onMounted(() => {
                                     <th class="px-2 py-3 text-center text-[10px] font-bold text-gray-500 uppercase w-20">
                                         Total
                                     </th>
+                                    <!-- ✅ NUEVO: columna de monto -->
+                                    <th class="px-2 py-3 text-center text-[10px] font-bold text-amber-600 uppercase w-28">
+                                        <i class="fas fa-truck mr-0.5"></i> Monto envío
+                                    </th>
                                 </tr>
                             </thead>
                             <tbody class="bg-white divide-y divide-gray-100">
@@ -229,7 +243,7 @@ onMounted(() => {
                                         </label>
                                     </td>
 
-                                    <!-- Total -->
+                                    <!-- Total días -->
                                     <td class="px-2 py-2.5 text-center">
                                         <span v-if="c.DiasGratis.length > 0"
                                             class="text-[10px] bg-emerald-100 text-emerald-700 px-2 py-1 rounded-full font-bold">
@@ -239,6 +253,22 @@ onMounted(() => {
                                             class="text-[10px] bg-gray-100 text-gray-500 px-2 py-1 rounded-full">
                                             Sin gratis
                                         </span>
+                                    </td>
+
+                                    <!-- ✅ NUEVO: input monto -->
+                                    <td class="px-2 py-2.5 text-center">
+                                        <div class="relative inline-block w-24">
+                                            <span class="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] text-gray-400 font-medium">Bs.</span>
+                                            <input
+                                                v-model.number="c.PrecioCobro"
+                                                type="number"
+                                                step="0.01"
+                                                min="0"
+                                                placeholder="0.00"
+                                                class="w-full border border-gray-300 rounded-md pl-7 pr-2 py-1 text-xs text-right outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-200"
+                                                :class="Number(c.PrecioCobro) > 0 ? 'bg-amber-50 border-amber-300 font-semibold text-amber-800' : 'bg-white text-gray-600'"
+                                            />
+                                        </div>
                                     </td>
                                 </tr>
                             </tbody>
@@ -275,5 +305,16 @@ onMounted(() => {
 input[type="checkbox"] {
     width: 18px;
     height: 18px;
+}
+
+/* Ocultar spinners de number en el input de monto */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+}
+input[type="number"] {
+    -moz-appearance: textfield;
+    appearance: textfield;
 }
 </style>

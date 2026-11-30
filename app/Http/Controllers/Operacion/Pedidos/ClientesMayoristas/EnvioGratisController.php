@@ -10,6 +10,7 @@ use Inertia\Inertia;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Carbon\Carbon;
+use App\Models\Operacion\Pedidos\ClientesMayoristas\PedidoClienteCobroEnvio;
 
 class EnvioGratisController extends Controller
 {
@@ -58,16 +59,14 @@ class EnvioGratisController extends Controller
                 ->join('todos_operador as o', 'i.IdIdentificador', '=', 'o.IdIdentificador')
                 ->join('todos_operador_tipo as ot', 'o.IdOperadorTipo', '=', 'ot.IdOperadorTipo')
                 ->join('todos_operador_sucursaldb as osd', 'osd.IdOperador', '=', 'o.IdOperador')
-                // 🔥 NUEVO: JOIN a la config de la operadora para filtrar zona Ciudad
                 ->join('operacion_pedidos_operadores_clientes as opc', 'opc.IdOperador', '=', 'o.IdOperador')
                 ->where('ot.Detalle', 'PedidoClientes')
                 ->where('o.ActivoInactivo', 0)
                 ->where('osd.IdCliente', $clienteId)
                 ->where('osd.IdSucursal', $sucursalId)
                 ->where('opc.IdCliente', $clienteId)
-                ->where('opc.Ciudad', 1); // 🔥 SOLO CIUDAD
+                ->where('opc.Ciudad', 1);
 
-            // Filtro por búsqueda
             if (strlen($buscar) >= 2) {
                 $query->where(function ($q) use ($buscar) {
                     $q->where('i.Nombre', 'LIKE', "%{$buscar}%")
@@ -75,7 +74,6 @@ class EnvioGratisController extends Controller
                 });
             }
 
-            // Filtro por grupo
             if ($grupoId) {
                 $idsEnGrupo = DB::connection('mysql_gestion_comercial_alimentos')
                     ->table('operacion_pedidos_grupos_clientes_detalle')
@@ -105,7 +103,7 @@ class EnvioGratisController extends Controller
 
             $idsIdentificadores = $clientes->pluck('IdIdentificador')->toArray();
 
-            // 2. Días gratis guardados (agrupados por identificador)
+            // 2. Días gratis guardados
             $diasGuardados = PedidoClienteEnvioGratis::where('IdCliente', $clienteId)
                 ->where('IdSucursal', $sucursalId)
                 ->whereIn('IdIdentificador', $idsIdentificadores)
@@ -114,13 +112,21 @@ class EnvioGratisController extends Controller
                 ->groupBy('IdIdentificador')
                 ->map(fn ($items) => $items->pluck('DiaSemana')->map(fn ($d) => (int) $d)->values()->toArray());
 
-            // 3. Armar resultado
-            $resultado = $clientes->map(function ($c) use ($diasGuardados) {
+            // 3. ✅ NUEVO: Montos de cobro guardados
+            $montosGuardados = PedidoClienteCobroEnvio::mapaPorIdentificadores(
+                $clienteId,
+                $sucursalId,
+                $idsIdentificadores
+            );
+
+            // 4. Armar resultado
+            $resultado = $clientes->map(function ($c) use ($diasGuardados, $montosGuardados) {
                 return [
                     'IdIdentificador' => $c->IdIdentificador,
                     'Nombre'          => $c->Nombre ?? 'Sin nombre',
                     'CI_NIT'          => $c->CI_NIT ?? '',
                     'DiasGratis'      => $diasGuardados[$c->IdIdentificador] ?? [],
+                    'PrecioCobro'     => $montosGuardados[$c->IdIdentificador] ?? 0.0, // ✅ NUEVO
                 ];
             });
 
@@ -137,9 +143,8 @@ class EnvioGratisController extends Controller
             ], 500);
         }
     }
-
-    // ============================================================
-    // GUARDAR DÍAS GRATIS (BULK)
+        // ============================================================
+    // GUARDAR DÍAS GRATIS + MONTO DE COBRO (BULK) — UPSERT POR DIFF
     // ============================================================
     public function guardar(Request $request)
     {
@@ -148,6 +153,7 @@ class EnvioGratisController extends Controller
             'clientes.*.IdIdentificador'  => 'required|integer|exists:todos_identificador,IdIdentificador',
             'clientes.*.DiasGratis'       => 'nullable|array',
             'clientes.*.DiasGratis.*'     => 'integer|in:1,2,3,4,5,6,7',
+            'clientes.*.PrecioCobro'      => 'nullable|numeric|min:0',
         ]);
 
         $clienteId  = session('cliente_id');
@@ -158,26 +164,45 @@ class EnvioGratisController extends Controller
         try {
             DB::connection('mysql_gestion_comercial_alimentos')->beginTransaction();
 
-            $totalInsertados = 0;
-            $totalEliminados = 0;
+            $totalInsertadosDias     = 0;
+            $totalEliminadosDias     = 0;
+            $totalCobrosInsertados   = 0;
+            $totalCobrosActualizados = 0;
 
             foreach ($request->clientes as $item) {
                 $idIdent = (int) $item['IdIdentificador'];
-                $dias = array_values(array_unique(array_map('intval', $item['DiasGratis'] ?? [])));
-                // Solo días válidos
-                $dias = array_values(array_filter($dias, fn ($d) => $d >= 1 && $d <= 7));
 
-                // Borrar los días actuales de este cliente
-                $deleted = PedidoClienteEnvioGratis::where('IdCliente', $clienteId)
+                // ============================================================
+                // A) DÍAS GRATIS (upsert por diff: solo cambios)
+                // ============================================================
+                $diasNuevos = array_values(array_unique(array_map('intval', $item['DiasGratis'] ?? [])));
+                $diasNuevos = array_values(array_filter($diasNuevos, fn ($d) => $d >= 1 && $d <= 7));
+
+                // Días actuales en BD
+                $diasActuales = PedidoClienteEnvioGratis::where('IdCliente', $clienteId)
                     ->where('IdSucursal', $sucursalId)
                     ->where('IdIdentificador', $idIdent)
-                    ->delete();
-                $totalEliminados += $deleted;
+                    ->where('ActivoInactivo', 0)
+                    ->pluck('DiaSemana')
+                    ->map(fn ($d) => (int) $d)
+                    ->toArray();
 
-                // Insertar los nuevos
-                if (!empty($dias)) {
+                // Días a eliminar (están en BD pero no en nuevos)
+                $diasAEliminar = array_diff($diasActuales, $diasNuevos);
+                if (!empty($diasAEliminar)) {
+                    $deleted = PedidoClienteEnvioGratis::where('IdCliente', $clienteId)
+                        ->where('IdSucursal', $sucursalId)
+                        ->where('IdIdentificador', $idIdent)
+                        ->whereIn('DiaSemana', $diasAEliminar)
+                        ->delete();
+                    $totalEliminadosDias += $deleted;
+                }
+
+                // Días a insertar (están en nuevos pero no en BD)
+                $diasAInsertar = array_diff($diasNuevos, $diasActuales);
+                if (!empty($diasAInsertar)) {
                     $inserts = [];
-                    foreach ($dias as $dia) {
+                    foreach ($diasAInsertar as $dia) {
                         $inserts[] = [
                             'IdCliente'           => $clienteId,
                             'IdSucursal'          => $sucursalId,
@@ -191,7 +216,45 @@ class EnvioGratisController extends Controller
                         ];
                     }
                     PedidoClienteEnvioGratis::insert($inserts);
-                    $totalInsertados += count($inserts);
+                    $totalInsertadosDias += count($inserts);
+                }
+
+                // ============================================================
+                // B) MONTO DE COBRO (upsert: actualiza o crea)
+                // ============================================================
+                $precioCobro = isset($item['PrecioCobro']) && $item['PrecioCobro'] !== null && $item['PrecioCobro'] !== ''
+                    ? (float) $item['PrecioCobro']
+                    : null;
+
+                if ($precioCobro !== null) {
+                    $configExistente = PedidoClienteCobroEnvio::where('IdCliente', $clienteId)
+                        ->where('IdSucursal', $sucursalId)
+                        ->where('IdIdentificador', $idIdent)
+                        ->where('ActivoInactivo', 0)
+                        ->first();
+
+                    if ($configExistente) {
+                        // Solo actualizar si el monto cambió (evita updates innecesarios)
+                        if ((float) $configExistente->PrecioCobro !== $precioCobro) {
+                            $configExistente->update([
+                                'PrecioCobro'          => $precioCobro,
+                                'IdOperadorActualiza'  => $operadorId,
+                                'FechaActualiza'       => $ahora,
+                            ]);
+                            $totalCobrosActualizados++;
+                        }
+                    } else {
+                        PedidoClienteCobroEnvio::create([
+                            'IdCliente'           => $clienteId,
+                            'IdSucursal'          => $sucursalId,
+                            'IdIdentificador'     => $idIdent,
+                            'PrecioCobro'         => $precioCobro,
+                            'ActivoInactivo'      => 0,
+                            'IdOperadorInserta'   => $operadorId,
+                            'FechaInserta'        => $ahora,
+                        ]);
+                        $totalCobrosInsertados++;
+                    }
                 }
             }
 
@@ -199,16 +262,18 @@ class EnvioGratisController extends Controller
 
             return response()->json([
                 'success' => true,
-                'message' => "Días gratis actualizados (insertados: {$totalInsertados}, eliminados: {$totalEliminados})",
+                'message' => "Configuración actualizada (días: +{$totalInsertadosDias}/-{$totalEliminadosDias}, cobros: +{$totalCobrosInsertados}/~{$totalCobrosActualizados})",
                 'resumen' => [
-                    'insertados' => $totalInsertados,
-                    'eliminados' => $totalEliminados,
+                    'dias_insertados'     => $totalInsertadosDias,
+                    'dias_eliminados'     => $totalEliminadosDias,
+                    'cobros_insertados'   => $totalCobrosInsertados,
+                    'cobros_actualizados' => $totalCobrosActualizados,
                 ],
             ]);
 
         } catch (\Exception $e) {
             DB::connection('mysql_gestion_comercial_alimentos')->rollBack();
-            Log::error('Error al guardar días gratis: ' . $e->getMessage());
+            Log::error('Error al guardar días gratis / cobro envío: ' . $e->getMessage());
             return response()->json([
                 'success' => false,
                 'message' => 'Error: ' . $e->getMessage(),

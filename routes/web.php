@@ -142,7 +142,7 @@ use App\Http\Controllers\Gestion\Banco\HistorialPagosQRDetalleController;
 use App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\BilleteraCliente\BilleteraClienteController;
 use App\Http\Controllers\Gestion\Inventario\ReporteProductoBasePorComboController;
 use App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\EnvioGratisController;
-
+use App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\EnvioController;  
 
 // ============================================
 // RUTAS PÚBLICAS (Sin autenticación)
@@ -1755,6 +1755,25 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
 
                     Route::get('/{id}/historial', [\App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\DistribucionController::class, 'getHistorial'])
                         ->name('operacion.pedidos-clientes.distribucion.historial');
+                });
+                // ============================================================
+                // ENVÍOS (agrupados por cliente, con edición)
+                // ============================================================
+                Route::prefix('envios')->group(function () {
+                    Route::get('/', [EnvioController::class, 'index'])
+                        ->name('operacion.pedidos.clientes-mayoristas.envios.index');
+
+                    Route::get('/listar', [EnvioController::class, 'getEnvios'])
+                        ->name('operacion.pedidos.clientes-mayoristas.envios.listar');
+
+                    Route::post('/{id}/abrir', [EnvioController::class, 'abrir'])
+                        ->name('operacion.pedidos.clientes-mayoristas.envios.abrir');
+
+                    Route::post('/{id}/cerrar', [EnvioController::class, 'cerrar'])
+                        ->name('operacion.pedidos.clientes-mayoristas.envios.cerrar');
+
+                    Route::put('/{id}', [EnvioController::class, 'actualizar'])
+                        ->name('operacion.pedidos.clientes-mayoristas.envios.actualizar');
                 });
                 // ============================================================
                 // RECLAMOS (Calidad)

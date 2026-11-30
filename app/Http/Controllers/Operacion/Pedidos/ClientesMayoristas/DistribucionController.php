@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\Cache;
 class DistribucionController extends Controller
 {
     // ============================================================
-    // VISTA 1A: REPARTO CIUDAD (3 tabs: Pendientes / En Tránsito / Finalizados)
+    // VISTA 1A: REPARTO CIUDAD
     // ============================================================
     public function indexRepartoCiudad()
     {
@@ -44,7 +44,7 @@ class DistribucionController extends Controller
     }
 
     // ============================================================
-    // VISTA 1B: REPARTO PROVINCIA (3 tabs)
+    // VISTA 1B: REPARTO PROVINCIA
     // ============================================================
     public function indexRepartoProvincia()
     {
@@ -70,42 +70,6 @@ class DistribucionController extends Controller
     }
 
     // ============================================================
-    // HELPER: múltiples estados a la vez (con operador y zona)
-    // ============================================================
-    private function pedidosConOperadorYZonaMultiple(array $estados, $clienteId, $sucursalId)
-    {
-        $pedidos = PedidoCliente::where('pedidos_clientes.IdCliente', $clienteId)
-            ->where('pedidos_clientes.IdSucursal', $sucursalId)
-            ->whereIn('EstadoPedido', $estados)
-            ->with(['cliente', 'sucursal', 'envios.transportadora.identificador'])
-            ->orderBy('pedidos_clientes.FechaPedido', 'desc')
-            ->get();
-
-        return $pedidos->map(function ($pedido) use ($clienteId) {
-            $operador = DB::connection('mysql_gestion_comercial_alimentos')
-                ->table('todos_operador')
-                ->join('todos_identificador', 'todos_operador.IdIdentificador', '=', 'todos_identificador.IdIdentificador')
-                ->where('todos_operador.IdOperador', $pedido->IdOperador)
-                ->first(['todos_identificador.Nombre']);
-
-            $pedido->OperadorNombre = $operador->Nombre ?? 'Sin operador';
-
-            $asignacion = DB::connection('mysql_gestion_comercial_alimentos')
-                ->table('operacion_pedidos_operadores_clientes as opc')
-                ->join('todos_operador_sucursaldb as osdb', 'osdb.IdSucursalDB', '=', 'opc.IdSucursalDB')
-                ->where('opc.IdOperador', $pedido->IdOperador)
-                ->where('opc.IdCliente', $clienteId)
-                ->where('osdb.IdSucursal', $pedido->IdSucursal)
-                ->first(['opc.Ciudad', 'opc.Provincia']);
-
-            $pedido->Ciudad    = $asignacion ? (bool) $asignacion->Ciudad : false;
-            $pedido->Provincia = $asignacion ? (bool) $asignacion->Provincia : false;
-
-            return $pedido;
-        });
-    }
-
-    // ============================================================
     // VISTA 2: DESPACHO
     // ============================================================
     public function indexDespacho()
@@ -118,7 +82,7 @@ class DistribucionController extends Controller
         $pedidosTransportadoraRaw = PedidoCliente::where('pedidos_clientes.IdCliente', $clienteId)
             ->where('pedidos_clientes.IdSucursal', $sucursalId)
             ->whereRaw('TRIM(EstadoPedido) = ?', ['En Transportadora'])
-            ->with(['cliente', 'sucursal', 'envios.transportadora.identificador'])
+            ->with(['cliente', 'sucursal', 'envios.transportadora.identificador', 'envios.fechaEnvio'])
             ->orderBy('pedidos_clientes.FechaPedido', 'desc')
             ->get();
 
@@ -129,7 +93,7 @@ class DistribucionController extends Controller
         $pedidosRecibidosRaw = PedidoCliente::where('pedidos_clientes.IdCliente', $clienteId)
             ->where('pedidos_clientes.IdSucursal', $sucursalId)
             ->whereRaw('TRIM(EstadoPedido) = ?', ['Recibido'])
-            ->with(['cliente', 'sucursal', 'envios.transportadora.identificador'])
+            ->with(['cliente', 'sucursal', 'envios.transportadora.identificador', 'envios.fechaEnvio'])
             ->orderBy('pedidos_clientes.FechaActualiza', 'desc')
             ->limit(100)
             ->get();
@@ -142,17 +106,56 @@ class DistribucionController extends Controller
             ->where('ActivoInactivo', 1)
             ->get();
 
+        // ✅ Fechas abiertas con query directo (patrón EgresoController)
+        $fechasAbiertas = $this->getFechasAbiertas();
+
         return Inertia::render('Operacion/ClientesMayoristas/Distribucion/Despacho', [
             'pedidosEnDistribucion'   => $pedidosEnDistribucion,
             'pedidosEnTransportadora' => $pedidosEnTransportadora,
             'pedidosRecibidos'        => $pedidosRecibidos,
             'transportadoras'         => $transportadoras,
+            'fechasAbiertas'          => $fechasAbiertas,
         ]);
+    }
+
+    // ============================================================
+    // HELPER: fechas abiertas (patrón EgresoController)
+    // ============================================================
+    private function getFechasAbiertas()
+    {
+        return DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('todos_fecha')
+            ->where('ActivoInactivo', 0)
+            ->where('CierreSucursal', 0)
+            ->where('CierrePermanente', 0)
+            ->select('IdFecha', 'Fecha')
+            ->orderBy('IdFecha', 'desc')
+            ->limit(60)
+            ->get()
+            ->map(fn ($f) => [
+                'IdFecha' => (int) $f->IdFecha,
+                'Fecha'   => $f->Fecha,
+            ])
+            ->values();
     }
 
     // ============================================================
     // HELPER COMPARTIDO
     // ============================================================
+    private function pedidosConOperadorYZonaMultiple(array $estados, $clienteId, $sucursalId)
+    {
+        $pedidos = PedidoCliente::where('pedidos_clientes.IdCliente', $clienteId)
+            ->where('pedidos_clientes.IdSucursal', $sucursalId)
+            ->whereIn('EstadoPedido', $estados)
+            ->with(['cliente', 'sucursal', 'envios.transportadora.identificador', 'envios.fechaEnvio'])
+            ->orderBy('pedidos_clientes.FechaPedido', 'desc')
+            ->get();
+
+        return $pedidos->map(function ($pedido) use ($clienteId) {
+            return $this->decorarPedido($pedido, $clienteId);
+        });
+    }
+
     private function pedidosConOperadorYZona(string $estado, $clienteId, $sucursalId)
     {
         $pedidos = PedidoCliente::where('pedidos_clientes.IdCliente', $clienteId)
@@ -163,26 +166,7 @@ class DistribucionController extends Controller
             ->get();
 
         return $pedidos->map(function ($pedido) use ($clienteId) {
-            $operador = DB::connection('mysql_gestion_comercial_alimentos')
-                ->table('todos_operador')
-                ->join('todos_identificador', 'todos_operador.IdIdentificador', '=', 'todos_identificador.IdIdentificador')
-                ->where('todos_operador.IdOperador', $pedido->IdOperador)
-                ->first(['todos_identificador.Nombre']);
-
-            $pedido->OperadorNombre = $operador->Nombre ?? 'Sin operador';
-
-            $asignacion = DB::connection('mysql_gestion_comercial_alimentos')
-                ->table('operacion_pedidos_operadores_clientes as opc')
-                ->join('todos_operador_sucursaldb as osdb', 'osdb.IdSucursalDB', '=', 'opc.IdSucursalDB')
-                ->where('opc.IdOperador', $pedido->IdOperador)
-                ->where('opc.IdCliente', $clienteId)
-                ->where('osdb.IdSucursal', $pedido->IdSucursal)
-                ->first(['opc.Ciudad', 'opc.Provincia']);
-
-            $pedido->Ciudad    = $asignacion ? (bool) $asignacion->Ciudad : false;
-            $pedido->Provincia = $asignacion ? (bool) $asignacion->Provincia : false;
-
-            return $pedido;
+            return $this->decorarPedido($pedido, $clienteId);
         });
     }
 
@@ -211,7 +195,7 @@ class DistribucionController extends Controller
     }
 
     // ============================================================
-    // CAMBIAR ESTADO (N guías + 1 solo cobro por pedido)
+    // CAMBIAR ESTADO
     // ============================================================
     public function cambiarEstado(Request $request, $id)
     {
@@ -223,6 +207,7 @@ class DistribucionController extends Controller
             'guias.*.id_transportadora' => 'required|integer|exists:pedidos_clientes_transportadoras,IdTransportadora',
             'guias.*.numero_guia'       => 'nullable|string|max:100',
             'guias.*.costo_envio'       => 'nullable|numeric|min:0',
+            'guias.*.id_fecha_envio'    => 'required|integer|exists:todos_fecha,IdFecha',
             'guias.*.observacion'       => 'nullable|string|max:255',
         ]);
 
@@ -291,25 +276,39 @@ class DistribucionController extends Controller
                 'FechaActualiza'      => now(),
             ]);
 
-            // ============================================================
-            // Crear N envíos (cada uno con su guía, costo y observación)
-            // ============================================================
+            // Crear N envíos
             if ($nuevoEstado === 'En Transportadora' && $guias->isNotEmpty()) {
                 foreach ($guias as $guia) {
+                    // ✅ Validar fecha abierta con query directo
+                    $fechaValida = DB::connection('mysql_gestion_comercial_alimentos')
+                        ->table('todos_fecha')
+                        ->where('IdFecha', $guia['id_fecha_envio'])
+                        ->where('ActivoInactivo', 0)
+                        ->where('CierreSucursal', 0)
+                        ->where('CierrePermanente', 0)
+                        ->exists();
+
+                    if (!$fechaValida) {
+                        $conexion->rollBack();
+                        return response()->json([
+                            'success' => false,
+                            'message' => 'La fecha seleccionada no está abierta en el sistema.'
+                        ], 422);
+                    }
+
                     Envio::create([
                         'IdPedidoCliente'    => $pedido->IdPedidoCliente,
                         'IdTransportadora'   => $guia['id_transportadora'],
                         'NumeroGuia'         => $guia['numero_guia'] ?? null,
                         'CostoEnvio'         => (float) ($guia['costo_envio'] ?? 0),
                         'FechaEnvio'         => now(),
+                        'IdFechaEnvio'       => (int) $guia['id_fecha_envio'],
                         'IdOperadorDespacha' => $operadorId,
                         'Observaciones'      => $guia['observacion'] ?? null,
+                        'ActivoInactivo'     => 1,
                     ]);
                 }
 
-                // ============================================================
-                // ✅ UN SOLO cobro a la billetera por el TOTAL de todas las guías
-                // ============================================================
                 $totalCosto = $guias->sum(fn ($g) => (float) ($g['costo_envio'] ?? 0));
 
                 if ($totalCosto > 0) {
@@ -343,21 +342,20 @@ class DistribucionController extends Controller
                             'IdPedido' => $pedido->IdPedidoCliente,
                             'Total'    => $totalCosto,
                             'Guias'    => $guias->count(),
-                            'Operador' => $pedido->IdOperador,
-                            'Cliente'  => $pedido->IdCliente,
-                            'Sucursal' => $pedido->IdSucursal,
                         ]);
                     }
                 }
             }
 
-            // ============================================================
-            // Recibido: marcar TODAS las guías con FechaEntregaReal
-            // ============================================================
             if ($nuevoEstado === 'Recibido') {
                 Envio::where('IdPedidoCliente', $pedido->IdPedidoCliente)
                     ->whereNull('FechaEntregaReal')
-                    ->update(['FechaEntregaReal' => now()]);
+                    ->update([
+                        'FechaEntregaReal' => now(),
+                        'ActivoInactivo'   => 1,
+                        'IdOperadorEdita'  => $operadorId,
+                        'FechaEdita'       => now(),
+                    ]);
             }
 
             HistorialPedido::create([
@@ -392,7 +390,7 @@ class DistribucionController extends Controller
             $clienteId = session('cliente_id');
             $pedido = PedidoCliente::where('IdCliente', $clienteId)
                 ->where('IdPedidoCliente', $id)
-                ->with(['envios.transportadora.identificador'])
+                ->with(['envios.transportadora.identificador', 'envios.fechaEnvio'])
                 ->first();
 
             if (!$pedido) {

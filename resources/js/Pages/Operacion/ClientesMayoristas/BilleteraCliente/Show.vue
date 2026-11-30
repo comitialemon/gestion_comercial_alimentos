@@ -28,6 +28,7 @@ const handleResize = () => {
 const mostrarModalCargar = ref(false)
 const mostrarModalAjuste = ref(false)
 const mostrarModalInactivar = ref(false)
+const actualizando = ref(false)
 
 const formCargar = ref({
     Monto: '',
@@ -92,7 +93,18 @@ const limpiarFiltros = () => {
     aplicarFiltros()
 }
 
-// 🔥 NUEVA FUNCIÓN PARA EXPORTAR PDF
+// ✅ Botón Actualizar
+const actualizar = () => {
+    actualizando.value = true
+    router.reload({
+        only: ['billetera', 'movimientos'],
+        onFinish: () => {
+            actualizando.value = false
+            toast?.success('Actualizado', 'Datos recargados correctamente')
+        }
+    })
+}
+
 const exportarPdf = () => {
     const params = new URLSearchParams({
         tipo: filtroTipo.value || '',
@@ -102,7 +114,6 @@ const exportarPdf = () => {
     window.open(`/operacion/pedidos/clientes-mayoristas/billeteras/${props.billetera.IdBilletera}/pdf-movimientos?${params}`, '_blank');
 }
 
-// 🔥 NUEVO: Generar PDF del pedido de una fila
 const generarPdfPedido = (movimiento) => {
     if (!movimiento.IdPedidoCliente) {
         toast?.error('Error', 'Este movimiento no tiene un pedido asociado')
@@ -111,7 +122,6 @@ const generarPdfPedido = (movimiento) => {
     window.open(`/operacion/pedidos/clientes-mayoristas/billeteras/pedido/${movimiento.IdPedidoCliente}/pdf-reporte`, '_blank')
 }
 
-// ¿El movimiento es un pedido? (CARGO con IdPedidoCliente)
 const esPedido = (mov) => {
     return mov.Tipo === 'CARGO' && mov.IdPedidoCliente !== null && mov.IdPedidoCliente !== undefined
 }
@@ -220,6 +230,28 @@ const formatearFechaHora = (fecha) => {
         day: '2-digit', month: '2-digit', year: 'numeric',
         hour: '2-digit', minute: '2-digit'
     })
+}
+
+// ✅ Fecha simple (d/m/Y) para fecha real de envío
+const formatearFecha = (fecha) => {
+    if (!fecha) return '-'
+    const ymd = String(fecha).slice(0, 10)
+    const [y, m, d] = ymd.split('-')
+    if (!y || !m || !d) return fecha
+    return `${d}/${m}/${y}`
+}
+
+// ✅ ¿El movimiento tiene envíos reales asociados?
+const tieneEnvio = (mov) => {
+    const envios = mov?.pedido?.envios || []
+    return envios.some(e => e?.fecha_envio?.Fecha)
+}
+
+// ✅ Fecha real del envío (el más reciente con fecha válida)
+const getFechaEnvio = (mov) => {
+    const envios = mov?.pedido?.envios || []
+    const envio = [...envios].reverse().find(e => e?.fecha_envio?.Fecha)
+    return envio ? formatearFecha(envio.fecha_envio.Fecha) : '-'
 }
 
 const formatearMonto = (monto) => {
@@ -415,15 +447,27 @@ onUnmounted(() => {
                             </button>
                         </div>
 
-                        <!-- BOTÓN DE EXPORTAR PDF -->
-                        <button 
-                            @click="exportarPdf" 
-                            class="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-md text-[10px] font-medium transition flex items-center gap-1 shadow-sm" 
-                            title="Exportar Estado de Cuenta a PDF"
-                        >
-                            <i class="fas fa-file-pdf text-[10px]"></i>
-                            Exportar PDF
-                        </button>
+                        <!-- ✅ Botones Actualizar + PDF -->
+                        <div class="flex items-center gap-1.5">
+                            <button 
+                                @click="actualizar" 
+                                :disabled="actualizando"
+                                class="px-2.5 py-1 bg-primary-50 hover:bg-primary-100 text-primary-600 border border-primary-200 rounded-md text-[10px] font-medium transition flex items-center gap-1 shadow-sm disabled:opacity-60" 
+                                title="Actualizar datos"
+                            >
+                                <i class="fas fa-sync-alt text-[10px]" :class="{ 'fa-spin': actualizando }"></i>
+                                {{ actualizando ? 'Actualizando...' : 'Actualizar' }}
+                            </button>
+
+                            <button 
+                                @click="exportarPdf" 
+                                class="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-md text-[10px] font-medium transition flex items-center gap-1 shadow-sm" 
+                                title="Exportar Estado de Cuenta a PDF"
+                            >
+                                <i class="fas fa-file-pdf text-[10px]"></i>
+                                Exportar PDF
+                            </button>
+                        </div>
                     </div>
 
                     <!-- Lista de movimientos -->
@@ -458,6 +502,21 @@ onUnmounted(() => {
                                         </span>
                                     </div>
                                     <p class="text-[11px] text-gray-600 mt-0.5 truncate">{{ mov.Glosa }}</p>
+
+                                    <!-- ✅ FECHAS: F. envío solo si tiene envíos reales -->
+                                    <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-0.5 text-[9px] text-gray-400">
+                                        <span v-if="tieneEnvio(mov)">
+                                            <i class="fas fa-truck mr-1 text-[8px]"></i>
+                                            <strong class="text-gray-500">F. envío:</strong>
+                                            {{ getFechaEnvio(mov) }}
+                                        </span>
+                                        <span>
+                                            <i class="fas fa-clock mr-1 text-[8px]"></i>
+                                            <strong class="text-gray-500">F. registro:</strong>
+                                            {{ formatearFechaHora(mov.FechaMovimiento) }}
+                                        </span>
+                                    </div>
+
                                     <p class="text-[9px] text-gray-400 mt-0.5">
                                         <i class="fas fa-user-edit mr-1 text-[8px]"></i>
                                         {{ mov.operador_inserta?.identificador?.Nombre || 'Sistema' }}
@@ -478,7 +537,6 @@ onUnmounted(() => {
                                         </p>
                                     </div>
 
-                                    <!-- 🔥 NUEVO: Botón PDF por fila (solo para pedidos) -->
                                     <button
                                         v-if="esPedido(mov)"
                                         @click="generarPdfPedido(mov)"

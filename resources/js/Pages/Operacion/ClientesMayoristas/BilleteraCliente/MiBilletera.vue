@@ -39,6 +39,28 @@ const formatearFechaHora = (fecha) => {
     })
 }
 
+// ✅ Fecha simple (d/m/Y) para fecha real de envío
+const formatearFecha = (fecha) => {
+    if (!fecha) return '-'
+    const ymd = String(fecha).slice(0, 10)
+    const [y, m, d] = ymd.split('-')
+    if (!y || !m || !d) return fecha
+    return `${d}/${m}/${y}`
+}
+
+// ✅ ¿El movimiento tiene envíos reales asociados?
+const tieneEnvio = (mov) => {
+    const envios = mov?.pedido?.envios || []
+    return envios.some(e => e?.fecha_envio?.Fecha)
+}
+
+// ✅ Fecha real del envío (el más reciente con fecha válida)
+const getFechaEnvio = (mov) => {
+    const envios = mov?.pedido?.envios || []
+    const envio = [...envios].reverse().find(e => e?.fecha_envio?.Fecha)
+    return envio ? formatearFecha(envio.fecha_envio.Fecha) : '-'
+}
+
 const getTipoBadge = (tipo) => {
     const badges = {
         'ABONO': 'bg-green-100 text-green-800',
@@ -197,7 +219,6 @@ const esPositivo = (monto) => parseFloat(monto) >= 0
                                 >
                                     <i
                                         :class="getTipoIcono(mov.Tipo)"
-                                        :class-text="esPositivo(mov.Monto) ? 'text-green-600' : 'text-red-600'"
                                         class="text-sm"
                                         :style="{ color: esPositivo(mov.Monto) ? '#16a34a' : '#dc2626' }"
                                     ></i>
@@ -212,13 +233,25 @@ const esPositivo = (monto) => parseFloat(monto) >= 0
                                         >
                                             {{ getTipoLabel(mov.Tipo) }}
                                         </span>
-                                        <span class="text-[10px] text-gray-400">
-                                            {{ formatearFechaHora(mov.FechaMovimiento) }}
-                                        </span>
                                     </div>
                                     <p class="text-xs text-gray-600 mt-0.5 truncate">
                                         {{ mov.Glosa }}
                                     </p>
+
+                                    <!-- ✅ FECHAS: F. envío solo si tiene envíos reales -->
+                                    <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-1 text-[10px] text-gray-400">
+                                        <span v-if="tieneEnvio(mov)">
+                                            <i class="fas fa-truck mr-1 text-[9px]"></i>
+                                            <strong class="text-gray-500">F. envío:</strong>
+                                            {{ getFechaEnvio(mov) }}
+                                        </span>
+                                        <span>
+                                            <i class="fas fa-clock mr-1 text-[9px]"></i>
+                                            <strong class="text-gray-500">F. registro:</strong>
+                                            {{ formatearFechaHora(mov.FechaMovimiento) }}
+                                        </span>
+                                    </div>
+
                                     <p v-if="mov.pedido" class="text-[10px] text-gray-400 mt-0.5">
                                         <i class="fas fa-receipt mr-1"></i>
                                         Pedido #{{ mov.pedido.NumeroPedido || 'Nuevo' }}

@@ -168,7 +168,10 @@ class BilleteraClienteController extends Controller
             ->findOrFail($id);
 
         $movimientosQuery = BilleteraMovimiento::where('IdBilletera', $billetera->IdBilletera)
-            ->with(['operadorInserta.identificador', 'pedido']);
+            ->with([
+                'operadorInserta.identificador',
+                'pedido.envios.fechaEnvio',   // ✅ NUEVO: trae la fecha real de envío
+            ]);
 
         if ($request->filled('tipo')) {
             $movimientosQuery->where('Tipo', $request->tipo);
@@ -188,10 +191,10 @@ class BilleteraClienteController extends Controller
             ->paginate(50);
 
         return Inertia::render('Operacion/ClientesMayoristas/BilleteraCliente/Show', [
-            'billetera' => $billetera,
+            'billetera'   => $billetera,
             'movimientos' => $movimientos,
-            'filtros' => [
-                'tipo' => $request->tipo,
+            'filtros'     => [
+                'tipo'  => $request->tipo,
                 'desde' => $request->desde,
                 'hasta' => $request->hasta,
             ],
@@ -347,10 +350,9 @@ class BilleteraClienteController extends Controller
     public function miBilletera(Request $request)
     {
         $operadorId = session('operador_id');
-        $clienteId = session('cliente_id');
+        $clienteId  = session('cliente_id');
         $sucursalId = session('cliente_sucursal_id');
 
-        // 🔥 Filtrar por CONTEXTO (operador + cliente + sucursal)
         $billetera = BilleteraOperador::where('IdOperador', $operadorId)
             ->where('IdCliente', $clienteId)
             ->where('IdSucursal', $sucursalId)
@@ -359,18 +361,22 @@ class BilleteraClienteController extends Controller
 
         if (!$billetera) {
             return Inertia::render('Operacion/ClientesMayoristas/BilleteraCliente/MiBilletera', [
-                'billetera' => null,
+                'billetera'   => null,
                 'movimientos' => null,
             ]);
         }
 
         $movimientos = BilleteraMovimiento::where('IdBilletera', $billetera->IdBilletera)
+            ->with([
+                'operadorInserta.identificador',
+                'pedido.envios.fechaEnvio',   // ✅ AGREGADO
+            ])
             ->orderBy('FechaMovimiento', 'desc')
             ->orderBy('IdMovimiento', 'desc')
             ->paginate(50);
 
         return Inertia::render('Operacion/ClientesMayoristas/BilleteraCliente/MiBilletera', [
-            'billetera' => $billetera,
+            'billetera'   => $billetera,
             'movimientos' => $movimientos,
         ]);
     }
@@ -466,9 +472,12 @@ class BilleteraClienteController extends Controller
             ->findOrFail($id);
 
         $query = BilleteraMovimiento::where('IdBilletera', $billetera->IdBilletera)
-            ->with(['operadorInserta.identificador', 'pedido']);
+            ->with([
+                'operadorInserta.identificador',
+                'pedido.envios.fechaEnvio',   // ✅ NUEVO
+            ]);
 
-        // Aplicar los mismos filtros que en la vista
+        // Filtros
         if ($request->filled('tipo')) {
             $query->where('Tipo', $request->tipo);
         }
@@ -569,12 +578,13 @@ class BilleteraClienteController extends Controller
         $pdf->SetDrawColor(180, 180, 180);
 
         $pdf->SetXY(10, $y);
-        $pdf->Cell(20, 5, 'FECHA', 'TB', 0, 'C', 1);
-        $pdf->Cell(20, 5, 'TIPO', 'TB', 0, 'C', 1);
-        $pdf->Cell(80, 5, 'GLOSA / DETALLE', 'TB', 0, 'L', 1);
+        $pdf->Cell(18, 5, 'REGISTRO', 'TB', 0, 'C', 1);   // antes FECHA
+        $pdf->Cell(18, 5, 'F. ENVÍO', 'TB', 0, 'C', 1);   // ✅ NUEVO
+        $pdf->Cell(18, 5, 'TIPO',    'TB', 0, 'C', 1);
+        $pdf->Cell(74, 5, 'GLOSA / DETALLE', 'TB', 0, 'L', 1);
         $pdf->Cell(26, 5, 'INGRESO', 'TB', 0, 'C', 1);
-        $pdf->Cell(26, 5, 'EGRESO', 'TB', 0, 'C', 1);
-        $pdf->Cell(24, 5, 'SALDO', 'TB', 1, 'C', 1);
+        $pdf->Cell(26, 5, 'EGRESO',  'TB', 0, 'C', 1);
+        $pdf->Cell(16, 5, 'SALDO',   'TB', 1, 'C', 1);
         $y += 5;
 
         // --- FILAS ---
@@ -584,17 +594,25 @@ class BilleteraClienteController extends Controller
             $monto = (float) $mov->Monto;
             $esPositivo = $monto >= 0;
             $ingreso = $esPositivo ? number_format($monto, 2) : '';
-            $egreso = !$esPositivo ? number_format(abs($monto), 2) : '';
+            $egreso  = !$esPositivo ? number_format(abs($monto), 2) : '';
 
-            $fecha = Carbon::parse($mov->FechaMovimiento)->format('d/m/Y');
-            $tipo = $mov->Tipo ?? 'MOV';
+            $fechaRegistro = Carbon::parse($mov->FechaMovimiento)->format('d/m/Y');
+
+            // ✅ Fecha real del envío (primer envío del pedido)
+            $envio = $mov->pedido?->envios?->first();
+            $fechaEnvioStr = $envio?->fechaEnvio?->Fecha
+                ? Carbon::parse($envio->fechaEnvio->Fecha)->format('d/m/Y')
+                : '-';
+
+            $tipo  = $mov->Tipo ?? 'MOV';
             $glosa = $mov->Glosa ?? '-';
             $saldo = number_format($mov->SaldoDespues, 2);
 
-            $alturaFecha = $pdf->getStringHeight(20, $fecha);
-            $alturaTipo = $pdf->getStringHeight(20, $tipo);
-            $alturaGlosa = $pdf->getStringHeight(80, $glosa);
-            $alturaMax = max($alturaFecha, $alturaTipo, $alturaGlosa, 4.5);
+            $alturaRegistro = $pdf->getStringHeight(18, $fechaRegistro);
+            $alturaFechaEnv = $pdf->getStringHeight(18, $fechaEnvioStr);
+            $alturaTipo     = $pdf->getStringHeight(18, $tipo);
+            $alturaGlosa    = $pdf->getStringHeight(74, $glosa);
+            $alturaMax      = max($alturaRegistro, $alturaFechaEnv, $alturaTipo, $alturaGlosa, 4.5);
 
             if ((270 - $y) < $alturaMax + 5) {
                 $pdf->AddPage();
@@ -602,49 +620,47 @@ class BilleteraClienteController extends Controller
                 $pdf->SetFont('helvetica', 'B', 7);
                 $pdf->SetFillColor(240, 240, 240);
                 $pdf->SetXY(10, $y);
-                $pdf->Cell(20, 5, 'FECHA', 'TB', 0, 'C', 1);
-                $pdf->Cell(20, 5, 'TIPO', 'TB', 0, 'C', 1);
-                $pdf->Cell(80, 5, 'GLOSA / DETALLE', 'TB', 0, 'L', 1);
+                $pdf->Cell(18, 5, 'REGISTRO', 'TB', 0, 'C', 1);
+                $pdf->Cell(18, 5, 'F. ENVÍO', 'TB', 0, 'C', 1);
+                $pdf->Cell(18, 5, 'TIPO',    'TB', 0, 'C', 1);
+                $pdf->Cell(74, 5, 'GLOSA / DETALLE', 'TB', 0, 'L', 1);
                 $pdf->Cell(26, 5, 'INGRESO', 'TB', 0, 'C', 1);
-                $pdf->Cell(26, 5, 'EGRESO', 'TB', 0, 'C', 1);
-                $pdf->Cell(24, 5, 'SALDO', 'TB', 1, 'C', 1);
+                $pdf->Cell(26, 5, 'EGRESO',  'TB', 0, 'C', 1);
+                $pdf->Cell(16, 5, 'SALDO',   'TB', 1, 'C', 1);
                 $y += 5;
                 $pdf->SetFont('helvetica', '', 7);
             }
 
-            $x_inicial = 10;
+            // Registro
+            $pdf->SetXY(10, $y);
+            $pdf->MultiCell(18, $alturaMax, $fechaRegistro, 'LR', 'C', false, 0, '', '', true, 0, false, true, $alturaMax, 'M');
 
-            // Columna Fecha
-            $pdf->SetXY($x_inicial, $y);
-            $pdf->MultiCell(20, $alturaMax, $fecha, 'LR', 'C', false, 0, '', '', true, 0, false, true, $alturaMax, 'M');
+            // F. Envío ✅
+            $pdf->SetXY(28, $y);
+            $pdf->MultiCell(18, $alturaMax, $fechaEnvioStr, 'LR', 'C', false, 0, '', '', true, 0, false, true, $alturaMax, 'M');
 
-            // Columna Tipo
-            $x_inicial += 20;
-            $pdf->SetXY($x_inicial, $y);
-            $pdf->MultiCell(20, $alturaMax, $tipo, 'LR', 'C', false, 0, '', '', true, 0, false, true, $alturaMax, 'M');
+            // Tipo
+            $pdf->SetXY(46, $y);
+            $pdf->MultiCell(18, $alturaMax, $tipo, 'LR', 'C', false, 0, '', '', true, 0, false, true, $alturaMax, 'M');
 
-            // Columna Glosa
-            $x_inicial += 20;
-            $pdf->SetXY($x_inicial, $y);
-            $pdf->MultiCell(80, $alturaMax, ' ' . $glosa, 'LR', 'L', false, 0, '', '', true, 0, false, true, $alturaMax, 'M');
+            // Glosa
+            $pdf->SetXY(64, $y);
+            $pdf->MultiCell(74, $alturaMax, ' ' . $glosa, 'LR', 'L', false, 0, '', '', true, 0, false, true, $alturaMax, 'M');
 
-            // Columna Ingreso
-            $x_inicial += 80;
+            // Ingreso
             $pdf->SetTextColor(0, 128, 0);
-            $pdf->SetXY($x_inicial, $y);
+            $pdf->SetXY(138, $y);
             $pdf->MultiCell(26, $alturaMax, $ingreso, 'LR', 'R', false, 0, '', '', true, 0, false, true, $alturaMax, 'M');
 
-            // Columna Egreso
-            $x_inicial += 26;
+            // Egreso
             $pdf->SetTextColor(200, 0, 0);
-            $pdf->SetXY($x_inicial, $y);
+            $pdf->SetXY(164, $y);
             $pdf->MultiCell(26, $alturaMax, $egreso, 'LR', 'R', false, 0, '', '', true, 0, false, true, $alturaMax, 'M');
 
-            // Columna Saldo
-            $x_inicial += 26;
+            // Saldo
             $pdf->SetTextColor(0, 0, 0);
-            $pdf->SetXY($x_inicial, $y);
-            $pdf->MultiCell(24, $alturaMax, $saldo, 'LR', 'R', false, 1, '', '', true, 0, false, true, $alturaMax, 'M');
+            $pdf->SetXY(190, $y);
+            $pdf->MultiCell(16, $alturaMax, $saldo, 'LR', 'R', false, 1, '', '', true, 0, false, true, $alturaMax, 'M');
 
             $y += $alturaMax;
         }
@@ -654,17 +670,17 @@ class BilleteraClienteController extends Controller
         $pdf->SetFillColor(235, 245, 255);
         $pdf->SetXY(10, $y);
 
-        $pdf->Cell(120, 6, 'TOTALES DEL PERIODO', 'LRB', 0, 'R', 1);
+        $pdf->Cell(128, 6, 'TOTALES DEL PERIODO', 'LRB', 0, 'R', 1);
 
         $totalIngresos = $movimientos->where('Monto', '>', 0)->sum('Monto');
-        $totalEgresos = abs($movimientos->where('Monto', '<', 0)->sum('Monto'));
+        $totalEgresos  = abs($movimientos->where('Monto', '<', 0)->sum('Monto'));
 
         $pdf->SetTextColor(0, 128, 0);
         $pdf->Cell(26, 6, number_format($totalIngresos, 2), 'LRB', 0, 'R', 1);
         $pdf->SetTextColor(200, 0, 0);
         $pdf->Cell(26, 6, number_format($totalEgresos, 2), 'LRB', 0, 'R', 1);
         $pdf->SetTextColor(0, 0, 0);
-        $pdf->Cell(24, 6, number_format($billetera->SaldoActual, 2), 'LRB', 1, 'R', 1);
+        $pdf->Cell(16, 6, number_format($billetera->SaldoActual, 2), 'LRB', 1, 'R', 1);
         $y += 8;
 
         // --- PIE ---
