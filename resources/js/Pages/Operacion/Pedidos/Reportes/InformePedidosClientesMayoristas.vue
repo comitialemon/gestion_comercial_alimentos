@@ -11,6 +11,7 @@ const props = defineProps({
     fechaSeleccionada: String,
     operadorFiltro: [String, Number, null],
     operadorFiltroNombre: String,
+    tipoUbicacion: String,          // ✅ nuevo
     matriz: Object,
     detalle: Array,
     resumen: Object,
@@ -30,6 +31,7 @@ const handleResize = () => {
 const fecha = ref(props.fechaSeleccionada || new Date().toISOString().split('T')[0])
 const operadorSeleccionado = ref(props.operadorFiltro ?? '')
 const operadorTexto = ref(props.operadorFiltroNombre || '')
+const tipoUbicacion = ref(props.tipoUbicacion || '')   // ✅ nuevo
 const cargando = ref(false)
 const datosCargados = ref(false)
 
@@ -45,7 +47,6 @@ const datos = ref({
     resumen: props.resumen || null,
 })
 
-// ✅ Sets reactivos (mucho más rápidos que objetos)
 const sucursalesExpandidas = ref(new Set())
 const operadoresExpandidos = ref(new Set())
 const pedidosExpandidos = ref(new Set())
@@ -55,10 +56,9 @@ const tieneDatos = computed(() => {
     return datos.value.matriz && datos.value.matriz.sucursales && datos.value.matriz.sucursales.length > 0
 })
 
-// ✅ Estructura jerárquica con keys precalculadas (una sola pasada)
 const estructuraJerarquica = computed(() => {
     if (!datos.value.detalle) return []
-    
+
     return datos.value.detalle.map(sucursal => {
         const sucKey = sucursal.sucursal
         return {
@@ -99,7 +99,7 @@ const estructuraJerarquica = computed(() => {
     })
 })
 
-// ==================== EXPANSIÓN (con Sets) ====================
+// ==================== EXPANSIÓN ====================
 const toggleSet = (setRef, key) => {
     const nuevo = new Set(setRef.value)
     if (nuevo.has(key)) nuevo.delete(key)
@@ -119,7 +119,7 @@ const expandirTodo = () => {
     const sucSet = new Set()
     const opSet = new Set()
     const pedSet = new Set()
-    
+
     estructuraJerarquica.value.forEach(sucursal => {
         sucSet.add(sucursal.key)
         sucursal.operadores.forEach(operador => {
@@ -129,7 +129,7 @@ const expandirTodo = () => {
             })
         })
     })
-    
+
     sucursalesExpandidas.value = sucSet
     operadoresExpandidos.value = opSet
     pedidosExpandidos.value = pedSet
@@ -200,6 +200,10 @@ const cargarDatos = () => {
     if (operadorSeleccionado.value) {
         params.append('operador_id', operadorSeleccionado.value)
     }
+    // ✅ NUEVO
+    if (tipoUbicacion.value) {
+        params.append('tipo_ubicacion', tipoUbicacion.value)
+    }
 
     const url = `/operacion/pedidos/reportes/informe-clientes-mayoristas?${params.toString()}`
 
@@ -228,7 +232,6 @@ const exportarPDF = (tipo) => {
         return
     }
 
-    // Mapeo de tipo -> endpoint
     const endpoints = {
         resumen: '/operacion/pedidos/reportes/informe-clientes-mayoristas/exportar-pdf-resumen',
         detalle: '/operacion/pedidos/reportes/informe-clientes-mayoristas/exportar-pdf-detalle',
@@ -260,6 +263,15 @@ const exportarPDF = (tipo) => {
         opInput.name = 'operador_id'
         opInput.value = operadorSeleccionado.value
         form.appendChild(opInput)
+    }
+
+    // ✅ NUEVO: también exporta con el filtro de ubicación
+    if (tipoUbicacion.value) {
+        const ubInput = document.createElement('input')
+        ubInput.type = 'hidden'
+        ubInput.name = 'tipo_ubicacion'
+        ubInput.value = tipoUbicacion.value
+        form.appendChild(ubInput)
     }
 
     document.body.appendChild(form)
@@ -304,6 +316,9 @@ onUnmounted(() => {
                             Visualiza y exporta pedidos por fecha y operador
                             <span v-if="operadorTexto" class="text-primary-600 font-medium">
                                 · {{ operadorTexto }}
+                            </span>
+                            <span v-if="tipoUbicacion" class="text-primary-600 font-medium">
+                                · {{ tipoUbicacion === 'ciudad' ? 'Ciudad' : 'Provincia' }}
                             </span>
                         </p>
                     </div>
@@ -371,6 +386,20 @@ onUnmounted(() => {
                             >
                                 <p class="text-[11px] text-gray-400">Sin resultados</p>
                             </div>
+                        </div>
+
+                        <!-- ✅ NUEVO: Tipo ubicación (Ciudad / Provincia / Todas) -->
+                        <div class="min-w-[140px] max-w-[170px]">
+                            <label class="text-[10px] text-gray-500 font-medium block mb-0.5">Tipo ubicación</label>
+                            <select
+                                v-model="tipoUbicacion"
+                                @change="cargarDatos"
+                                class="w-full border border-gray-300 rounded-md px-2.5 py-1 text-sm focus:ring-primary-500 focus:border-primary-500 outline-none"
+                            >
+                                <option value="">Todas</option>
+                                <option value="ciudad">Ciudad</option>
+                                <option value="provincia">Provincia</option>
+                            </select>
                         </div>
 
                         <!-- Botones -->

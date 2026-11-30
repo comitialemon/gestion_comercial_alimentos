@@ -15,21 +15,24 @@ class InformePedidosClientesMayoristasController extends Controller
     {
         $clienteId = session('cliente_id');
         $operadorId = session('operador_id');
-        
+
         $operador = DB::connection('mysql_gestion_comercial_alimentos')
             ->table('todos_operador')
             ->join('todos_identificador', 'todos_operador.IdIdentificador', '=', 'todos_identificador.IdIdentificador')
             ->where('todos_operador.IdOperador', $operadorId)
             ->first(['todos_identificador.Nombre as nombre']);
-        
+
         $empresa = DB::connection('mysql_gestion_comercial_alimentos')
             ->table('todos_cliente')
             ->where('IdCliente', $clienteId)
             ->first(['Nombre', 'NIT', 'Direccion', 'Fono']);
-        
+
         $fechaSeleccionada = $request->get('fecha', Carbon::now('America/La_Paz')->format('Y-m-d'));
-        $operadorFiltro = $request->get('operador_id');
-        
+        $operadorFiltro    = $request->get('operador_id');
+
+        // ✅ NUEVO FILTRO
+        $tipoUbicacion = $request->get('tipo_ubicacion'); // 'ciudad' | 'provincia' | null
+
         $operadorFiltroNombre = null;
         if ($operadorFiltro) {
             $op = DB::connection('mysql_gestion_comercial_alimentos')
@@ -39,27 +42,33 @@ class InformePedidosClientesMayoristasController extends Controller
                 ->first(['iden.Nombre as nombre']);
             $operadorFiltroNombre = $op ? $op->nombre : null;
         }
-        
+
         $matriz = null;
         $detalle = null;
         $resumen = null;
-        
+
         if ($fechaSeleccionada) {
-            $datos = $this->obtenerDatosCombinados($clienteId, $fechaSeleccionada, $operadorFiltro);
+            $datos = $this->obtenerDatosCombinados(
+                $clienteId,
+                $fechaSeleccionada,
+                $operadorFiltro,
+                $tipoUbicacion        // ✅ nuevo
+            );
             $matriz = $datos['matriz'] ?? null;
             $detalle = $datos['detalle'] ?? null;
             $resumen = $datos['resumen'] ?? null;
         }
-        
+
         return Inertia::render('Operacion/Pedidos/Reportes/InformePedidosClientesMayoristas', [
-            'empresa' => $empresa,
-            'operador' => $operador,
-            'fechaSeleccionada' => $fechaSeleccionada,
-            'operadorFiltro' => $operadorFiltro,
+            'empresa'              => $empresa,
+            'operador'             => $operador,
+            'fechaSeleccionada'    => $fechaSeleccionada,
+            'operadorFiltro'       => $operadorFiltro,
             'operadorFiltroNombre' => $operadorFiltroNombre,
-            'matriz' => $matriz,
-            'detalle' => $detalle,
-            'resumen' => $resumen,
+            'tipoUbicacion'        => $tipoUbicacion,   // ✅ nuevo
+            'matriz'               => $matriz,
+            'detalle'              => $detalle,
+            'resumen'              => $resumen,
         ]);
     }
 
@@ -118,7 +127,7 @@ class InformePedidosClientesMayoristasController extends Controller
         ]);
     }
 
-    private function obtenerDatosCombinados($clienteId, $fecha, $operadorFiltro = null)
+    private function obtenerDatosCombinados($clienteId, $fecha, $operadorFiltro = null, $tipoUbicacion = null)
     {
         $query = PedidoCliente::where('IdCliente', $clienteId)
             ->whereDate('FechaEntrega', $fecha)
@@ -129,11 +138,31 @@ class InformePedidosClientesMayoristasController extends Controller
                 'detalles.contenedor',
                 'detalles.producto'
             ]);
-        
+
         if (!empty($operadorFiltro)) {
             $query->where('IdOperador', $operadorFiltro);
         }
-        
+
+        // ✅ FILTRO CIUDAD / PROVINCIA
+        if ($tipoUbicacion === 'ciudad' || $tipoUbicacion === 'provincia') {
+            $campo = $tipoUbicacion === 'ciudad' ? 'Ciudad' : 'Provincia';
+
+            $operadoresPermitidos = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('operacion_pedidos_operadores_clientes')
+                ->where($campo, 1)
+                ->whereNotNull('IdOperador')
+                ->pluck('IdOperador')
+                ->unique()
+                ->values()
+                ->toArray();
+
+            if (empty($operadoresPermitidos)) {
+                return ['matriz' => null, 'detalle' => null, 'resumen' => null];
+            }
+
+            $query->whereIn('IdOperador', $operadoresPermitidos);
+        }
+
         $pedidos = $query
             ->orderBy('IdSucursal')
             ->orderBy('NumeroPedido')
@@ -156,7 +185,7 @@ class InformePedidosClientesMayoristasController extends Controller
                 }
             }
         }
-        
+
         usort($productosUnicos, function($a, $b) {
             return $a['orden'] <=> $b['orden'];
         });
