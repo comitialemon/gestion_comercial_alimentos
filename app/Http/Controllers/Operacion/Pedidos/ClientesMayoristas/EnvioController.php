@@ -40,19 +40,40 @@ class EnvioController extends Controller
     }
 
     // ============================================================
-    // HELPER: fechas abiertas (patrón EgresoController)
+    // HELPER: fechas abiertas (globales + auxiliares por sucursal)
+    // Patrón EgresoController::getFechasDisponibles()
     // ============================================================
     private function getFechasAbiertas()
     {
-        return DB::connection('mysql_gestion_comercial_alimentos')
+        $clienteId  = session('cliente_id');
+        $sucursalId = session('cliente_sucursal_id');
+
+        // 1. Fechas globales abiertas
+        $fechasGlobales = DB::connection('mysql_gestion_comercial_alimentos')
             ->table('todos_fecha')
             ->where('ActivoInactivo', 0)
             ->where('CierreSucursal', 0)
             ->where('CierrePermanente', 0)
             ->select('IdFecha', 'Fecha')
             ->orderBy('IdFecha', 'desc')
-            ->limit(60)
-            ->get()
+            ->get();
+
+        // 2. Fechas auxiliares abiertas por sucursal
+        $fechasAuxiliares = DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('todos_fecha_auxiliar_sucursal as fas')
+            ->join('todos_fecha as f', 'fas.IdFecha', '=', 'f.IdFecha')
+            ->where('fas.IdCliente', $clienteId)
+            ->where('fas.IdSucursal', $sucursalId)
+            ->select('f.IdFecha', 'f.Fecha')
+            ->orderBy('f.IdFecha', 'desc')
+            ->get();
+
+        // 3. Merge + unique + orden + limit
+        return $fechasGlobales
+            ->merge($fechasAuxiliares)
+            ->unique('IdFecha')
+            ->sortByDesc('IdFecha')
+            ->take(60)
             ->map(fn ($f) => [
                 'IdFecha' => (int) $f->IdFecha,
                 'Fecha'   => $f->Fecha,
@@ -221,11 +242,11 @@ class EnvioController extends Controller
     }
 
     // ============================================================
-    // ACTUALIZAR ENVÍO (solo si ActivoInactivo = 0)
+    // ACTUALIZAR ENVÍO (solo fecha real de envío)
     // ============================================================
     public function actualizar(Request $request, $id)
     {
-        // ✅ SOLO la fecha es editable
+        // ✅ Solo se valida la fecha. El resto se toma del envío existente.
         $request->validate([
             'id_fecha_envio' => 'required|integer|exists:todos_fecha,IdFecha',
         ]);
@@ -248,16 +269,11 @@ class EnvioController extends Controller
                 ], 422);
             }
 
-            // Validar fecha abierta
-            $fechaValida = DB::connection('mysql_gestion_comercial_alimentos')
-                ->table('todos_fecha')
-                ->where('IdFecha', $request->id_fecha_envio)
-                ->where('ActivoInactivo', 0)
-                ->where('CierreSucursal', 0)
-                ->where('CierrePermanente', 0)
-                ->exists();
+            // ✅ Sucursal del pedido (para validar fechas auxiliares)
+            $sucursalId = $envio->pedido->IdSucursal ?? session('cliente_sucursal_id');
 
-            if (!$fechaValida) {
+            // ✅ Validar fecha abierta (global o auxiliar)
+            if (!$this->fechaEsAbierta((int) $request->id_fecha_envio, $clienteId, (int) $sucursalId)) {
                 return response()->json([
                     'success' => false,
                     'message' => 'La fecha seleccionada no está abierta.'
@@ -266,7 +282,7 @@ class EnvioController extends Controller
 
             $conexion->beginTransaction();
 
-            // ✅ Solo actualizamos la fecha (costo, transportadora, guía y obs NO se tocan)
+            // ✅ Solo se actualiza la fecha y auditoría
             $envio->update([
                 'IdFechaEnvio'    => (int) $request->id_fecha_envio,
                 'IdOperadorEdita' => $operadorId,
@@ -285,6 +301,31 @@ class EnvioController extends Controller
             Log::error('Error al actualizar envío: ' . $e->getMessage());
             return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
         }
+    }
+
+    // ============================================================
+    // HELPER: ¿La fecha está abierta (global o auxiliar por sucursal)?
+    // ============================================================
+    private function fechaEsAbierta(int $idFecha, int $clienteId, int $sucursalId): bool
+    {
+        // 1. Global
+        $esGlobal = DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('todos_fecha')
+            ->where('IdFecha', $idFecha)
+            ->where('ActivoInactivo', 0)
+            ->where('CierreSucursal', 0)
+            ->where('CierrePermanente', 0)
+            ->exists();
+
+        if ($esGlobal) return true;
+
+        // 2. Auxiliar por sucursal
+        return DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('todos_fecha_auxiliar_sucursal')
+            ->where('IdFecha', $idFecha)
+            ->where('IdCliente', $clienteId)
+            ->where('IdSucursal', $sucursalId)
+            ->exists();
     }
 
     // ============================================================

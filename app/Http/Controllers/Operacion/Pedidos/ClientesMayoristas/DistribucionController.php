@@ -117,21 +117,41 @@ class DistribucionController extends Controller
             'fechasAbiertas'          => $fechasAbiertas,
         ]);
     }
-
     // ============================================================
-    // HELPER: fechas abiertas (patrón EgresoController)
+    // HELPER: fechas abiertas (globales + auxiliares por sucursal)
+    // Patrón EgresoController::getFechasDisponibles()
     // ============================================================
     private function getFechasAbiertas()
     {
-        return DB::connection('mysql_gestion_comercial_alimentos')
+        $clienteId  = session('cliente_id');
+        $sucursalId = session('cliente_sucursal_id');
+
+        // 1. Fechas globales abiertas
+        $fechasGlobales = DB::connection('mysql_gestion_comercial_alimentos')
             ->table('todos_fecha')
             ->where('ActivoInactivo', 0)
             ->where('CierreSucursal', 0)
             ->where('CierrePermanente', 0)
             ->select('IdFecha', 'Fecha')
             ->orderBy('IdFecha', 'desc')
-            ->limit(60)
-            ->get()
+            ->get();
+
+        // 2. Fechas auxiliares abiertas por sucursal
+        $fechasAuxiliares = DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('todos_fecha_auxiliar_sucursal as fas')
+            ->join('todos_fecha as f', 'fas.IdFecha', '=', 'f.IdFecha')
+            ->where('fas.IdCliente', $clienteId)
+            ->where('fas.IdSucursal', $sucursalId)
+            ->select('f.IdFecha', 'f.Fecha')
+            ->orderBy('f.IdFecha', 'desc')
+            ->get();
+
+        // 3. Merge + unique + orden + limit
+        return $fechasGlobales
+            ->merge($fechasAuxiliares)
+            ->unique('IdFecha')
+            ->sortByDesc('IdFecha')
+            ->take(60)
             ->map(fn ($f) => [
                 'IdFecha' => (int) $f->IdFecha,
                 'Fecha'   => $f->Fecha,
@@ -279,16 +299,8 @@ class DistribucionController extends Controller
             // Crear N envíos
             if ($nuevoEstado === 'En Transportadora' && $guias->isNotEmpty()) {
                 foreach ($guias as $guia) {
-                    // ✅ Validar fecha abierta con query directo
-                    $fechaValida = DB::connection('mysql_gestion_comercial_alimentos')
-                        ->table('todos_fecha')
-                        ->where('IdFecha', $guia['id_fecha_envio'])
-                        ->where('ActivoInactivo', 0)
-                        ->where('CierreSucursal', 0)
-                        ->where('CierrePermanente', 0)
-                        ->exists();
-
-                    if (!$fechaValida) {
+                    // ✅ Validar fecha abierta (global o auxiliar por sucursal)
+                    if (!$this->fechaEsAbierta((int) $guia['id_fecha_envio'], $clienteId, $pedido->IdSucursal)) {
                         $conexion->rollBack();
                         return response()->json([
                             'success' => false,
@@ -379,6 +391,31 @@ class DistribucionController extends Controller
             Log::error('Error en distribucion: ' . $e->getMessage());
             return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
         }
+    }
+
+    // ============================================================
+    // HELPER: ¿La fecha está abierta (global o auxiliar por sucursal)?
+    // ============================================================
+    private function fechaEsAbierta(int $idFecha, int $clienteId, int $sucursalId): bool
+    {
+        // 1. Global
+        $esGlobal = DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('todos_fecha')
+            ->where('IdFecha', $idFecha)
+            ->where('ActivoInactivo', 0)
+            ->where('CierreSucursal', 0)
+            ->where('CierrePermanente', 0)
+            ->exists();
+
+        if ($esGlobal) return true;
+
+        // 2. Auxiliar por sucursal
+        return DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('todos_fecha_auxiliar_sucursal')
+            ->where('IdFecha', $idFecha)
+            ->where('IdCliente', $clienteId)
+            ->where('IdSucursal', $sucursalId)
+            ->exists();
     }
 
     // ============================================================
@@ -517,4 +554,5 @@ class DistribucionController extends Controller
             return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
         }
     }
+    
 }
