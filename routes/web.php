@@ -1522,6 +1522,9 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
                     // Crear nuevo pedido
                     Route::get('/create', [PedidoClienteController::class, 'create'])
                         ->name('operacion.pedidos-clientes.pedidos.create');
+                        
+                    Route::post('/verificar-fecha-envio', [PedidoClienteController::class, 'verificarFechaEnvio'])
+                        ->name('operacion.pedidos-clientes.pedidos.verificar-fecha-envio');
                         //reclamos
                     Route::get('/mis-reclamos', [PedidoClienteController::class, 'misReclamos'])
                        ->name('operacion.pedidos-clientes.pedidos.mis-reclamos');

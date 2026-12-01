@@ -17,6 +17,8 @@ use App\Models\Operacion\Pedidos\ClientesMayoristas\GrupoClienteMinimo;
 use App\Models\Operacion\Pedidos\ClientesMayoristas\PedidoClientePago;
 use App\Models\Operacion\Pedidos\ClientesMayoristas\BilleteraCliente\BilleteraOperador;
 use App\Models\Operacion\Pedidos\ClientesMayoristas\BilleteraCliente\BilleteraMovimiento;
+use App\Models\Operacion\Pedidos\ClientesMayoristas\PedidoClienteEnvioGratis;
+use App\Models\Operacion\Pedidos\ClientesMayoristas\PedidoClienteCobroEnvio;
 use App\Models\Gestion\Banco\BancoCredencial;
 use App\Services\Gestion\Banco\BancoFactory;
 use App\Models\Gestion\Inventario\ProductoDetalle;
@@ -1510,6 +1512,29 @@ class PedidoClienteController extends Controller
                         : null,
                 ];
             }
+            
+            // Info de envío
+            $costoEnvioActual = 0.0;
+            $esGratisActual   = null;
+            $fechaEntregaActual = $pedido->FechaEntrega;
+
+            if ($idIdentificador) {
+                if ($fechaEntregaActual) {
+                    $esGratisActual = PedidoClienteEnvioGratis::esFechaGratis(
+                        $clienteId, $sucursalId, (int) $idIdentificador, $fechaEntregaActual
+                    );
+                    if (!$esGratisActual) {
+                        $costoEnvioActual = PedidoClienteCobroEnvio::montoDe(
+                            $clienteId, $sucursalId, (int) $idIdentificador
+                        );
+                    }
+                } else {
+                    $costoEnvioActual = PedidoClienteCobroEnvio::montoDe(
+                        $clienteId, $sucursalId, (int) $idIdentificador
+                    );
+                }
+            }
+            
 
             return Inertia::render('Operacion/ClientesMayoristas/PedidosClientes/Review', [
                 'pedido' => $pedido,
@@ -1533,6 +1558,13 @@ class PedidoClienteController extends Controller
                 'pagoPendiente' => $pagoPendiente,
                 'tieneBilleteraActiva' => $tieneBilleteraActiva,
                 'billeteraInfo' => $billeteraInfo,
+                'envioInfo' => [
+                    'fecha_entrega'      => $fechaEntregaActual,
+                    'es_gratis'          => $esGratisActual,
+                    'costo_envio_actual' => (float) $costoEnvioActual,
+                    'subtotal'           => (float) $totalGeneral,
+                    'total_con_envio'    => round((float) $totalGeneral + (float) $costoEnvioActual, 2),
+                ],
             ]);
 
         } catch (\Exception $e) {
@@ -1738,7 +1770,38 @@ class PedidoClienteController extends Controller
                     ], 422);
                 }
 
-                $totalGeneral = (float) $pedido->TotalGeneral;
+                // ============================================================
+                // ✅ NUEVO: Calcular costo de envío según FechaEntrega
+                // ============================================================
+                $fechaEntrega    = $request->input('FechaEntrega');
+                $idIdentificador = $this->getIdIdentificadorOperador();
+
+                $esGratis = false;
+                $costoEnvio = 0.0;
+
+                if ($idIdentificador && $fechaEntrega) {
+                    $esGratis = PedidoClienteEnvioGratis::esFechaGratis(
+                        $clienteId,
+                        $sucursalId,
+                        (int) $idIdentificador,
+                        $fechaEntrega
+                    );
+
+                    if (!$esGratis) {
+                        $costoEnvio = PedidoClienteCobroEnvio::montoDe(
+                            $clienteId,
+                            $sucursalId,
+                            (int) $idIdentificador
+                        );
+                    }
+                }
+
+                // ============================================================
+                // ✅ Total del pedido + envío
+                // ============================================================
+                $subtotalPedido = (float) $pedido->TotalGeneral;
+                $totalGeneral   = round($subtotalPedido + $costoEnvio, 2);
+
                 if ($totalGeneral <= 0) {
                     $conexion->rollBack();
                     return response()->json([
@@ -1748,9 +1811,12 @@ class PedidoClienteController extends Controller
                 }
 
                 $pedido->update([
-                    'FechaEntrega' => $request->input('FechaEntrega'),
-                    'Observaciones' => $request->input('Observaciones'),
-                    'TipoPrecio' => $request->input('TipoPrecio', $pedido->TipoPrecio),
+                    'FechaEntrega'   => $fechaEntrega,
+                    'Observaciones'  => $request->input('Observaciones'),
+                    'TipoPrecio'     => $request->input('TipoPrecio', $pedido->TipoPrecio),
+                    'CostoEnvio'     => (float) $costoEnvio,
+                    'EnvioGratis'    => $esGratis ? 1 : 0,
+                    'TotalGeneral'   => $totalGeneral,
                 ]);
 
                 // 🔥 Flujo con billetera
@@ -1808,6 +1874,9 @@ class PedidoClienteController extends Controller
                         'saldo_antes' => $saldoActual,
                         'saldo_despues' => round($saldoActual - $totalGeneral, 2),
                         'monto_descontado' => $totalGeneral,
+                        'subtotal_pedido' => $subtotalPedido,
+                        'costo_envio' => (float) $costoEnvio,
+                        'envio_gratis' => $esGratis,
                     ];
 
                     $conexion->table('pedidos_clientes_operaciones_idempotentes')->insert([
@@ -1827,6 +1896,9 @@ class PedidoClienteController extends Controller
                         'IdPedidoCliente' => $pedido->IdPedidoCliente,
                         'NumeroPedido' => $numeroFormateado,
                         'IdempotencyKey' => $idempotencyKey,
+                        'Subtotal' => $subtotalPedido,
+                        'CostoEnvio' => $costoEnvio,
+                        'EnvioGratis' => $esGratis,
                     ]);
 
                     return response()->json($responseData);
@@ -1900,7 +1972,7 @@ class PedidoClienteController extends Controller
 
                 $qr = $service->generarQR(
                     $transactionId,
-                    (float) $pedido->TotalGeneral,
+                    (float) $totalGeneral,        // ✅ antes: $pedido->TotalGeneral
                     $glosa,
                     'BOB',
                     null,
@@ -1920,7 +1992,7 @@ class PedidoClienteController extends Controller
                     'BranchCode' => $credencial->BranchCode,
                     'CodigoBanco' => $credencial->CodigoBanco,
                     'Moneda' => 'BOB',
-                    'Monto' => $pedido->TotalGeneral,
+                    'Monto' => $totalGeneral,     // ✅ antes: $pedido->TotalGeneral
                     'Descripcion' => $glosa,
                     'FechaVencimiento' => date('Y-m-d'),
                     'Estado' => 'PENDIENTE',
@@ -1942,12 +2014,15 @@ class PedidoClienteController extends Controller
                         'IdPagoPedido' => $pago->IdPagoPedido,
                         'QrId' => $qr->qrId,
                         'QrImage' => $qr->qrImage,
-                        'Monto' => (float) $pedido->TotalGeneral,
+                        'Monto' => (float) $totalGeneral,   // ✅ antes: $pedido->TotalGeneral
                         'Descripcion' => $glosa,
                         'ExpiraEnSegundos' => 900,
                         'CodigoBanco' => $credencial->CodigoBanco,
                     ],
                     'pedido_id' => $pedido->IdPedidoCliente,
+                    'subtotal_pedido' => $subtotalPedido,
+                    'costo_envio' => (float) $costoEnvio,
+                    'envio_gratis' => $esGratis,
                 ];
 
                 $conexion->table('pedidos_clientes_operaciones_idempotentes')->insert([
@@ -1965,6 +2040,9 @@ class PedidoClienteController extends Controller
                     'IdPedidoCliente' => $pedido->IdPedidoCliente,
                     'QrId' => $qr->qrId,
                     'IdempotencyKey' => $idempotencyKey,
+                    'Subtotal' => $subtotalPedido,
+                    'CostoEnvio' => $costoEnvio,
+                    'EnvioGratis' => $esGratis,
                 ]);
 
                 return response()->json($responseData);
@@ -3492,5 +3570,72 @@ class PedidoClienteController extends Controller
             . "Para poder realizar un nuevo pedido, primero deben ser procesados en Cámara/Distribución.\n\n"
             . "Si necesitas generar más pedidos, comunícate con administración.";
     }
+    // ============================================================
+    // VERIFICAR SI UNA FECHA DE ENTREGA ES DÍA GRATIS O NO
+    // ============================================================
+    public function verificarFechaEnvio(Request $request)
+    {
+        $request->validate([
+            'IdPedidoCliente' => 'required|exists:pedidos_clientes,IdPedidoCliente',
+            'FechaEntrega'    => 'required|date',
+        ]);
 
+        $clienteId  = session('cliente_id');
+        $sucursalId = session('cliente_sucursal_id');
+        $operadorId = session('operador_id');
+
+        try {
+            $pedido = PedidoCliente::where('IdCliente', $clienteId)
+                ->where('IdPedidoCliente', $request->IdPedidoCliente)
+                ->where('IdOperador', $operadorId)
+                ->first();
+
+            if (!$pedido) {
+                return response()->json(['success' => false, 'message' => 'Pedido no encontrado.'], 404);
+            }
+
+            $idIdentificador = $this->getIdIdentificadorOperador();
+            if (!$idIdentificador) {
+                return response()->json(['success' => false, 'message' => 'No se encontró el cliente.'], 404);
+            }
+
+            $esGratis = PedidoClienteEnvioGratis::esFechaGratis(
+                $clienteId,
+                $sucursalId,
+                (int) $idIdentificador,
+                $request->FechaEntrega
+            );
+
+            $costoEnvio = 0.0;
+            if (!$esGratis) {
+                $costoEnvio = PedidoClienteCobroEnvio::montoDe(
+                    $clienteId,
+                    $sucursalId,
+                    (int) $idIdentificador
+                );
+            }
+
+            $carbon = \Carbon\Carbon::parse($request->FechaEntrega);
+            $diaSemana = (int) $carbon->format('N');
+            $diasNombres = [1=>'Lunes',2=>'Martes',3=>'Miércoles',4=>'Jueves',5=>'Viernes',6=>'Sábado',7=>'Domingo'];
+
+            $subtotal = (float) $pedido->TotalGeneral;
+            $totalConEnvio = round($subtotal + $costoEnvio, 2);
+
+            return response()->json([
+                'success'         => true,
+                'es_gratis'       => $esGratis,
+                'costo_envio'     => round($costoEnvio, 2),
+                'subtotal'        => $subtotal,
+                'total_con_envio' => $totalConEnvio,
+                'dia_semana'      => $diaSemana,
+                'dia_nombre'      => $diasNombres[$diaSemana] ?? '-',
+                'fecha'           => $request->FechaEntrega,
+            ]);
+
+        } catch (\Exception $e) {
+            Log::error('Error en verificarFechaEnvio: ' . $e->getMessage());
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
+        }
+    }
 }

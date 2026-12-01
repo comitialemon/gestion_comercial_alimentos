@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, inject, watch, onMounted, onUnmounted } from 'vue'
+import { route } from 'ziggy-js'
 import { router } from '@inertiajs/vue3'
 import AppLayout from '@/Layouts/AppLayout.vue'
 import axios from 'axios'
@@ -29,6 +30,7 @@ const props = defineProps({
     pagoPendiente: { type: Object, default: null },
     tieneBilleteraActiva: { type: Boolean, default: false },
     billeteraInfo: { type: Object, default: null },
+    envioInfo: { type: Object, default: null }, // 🔥 FIX: faltaba esta prop
 })
 
 // ==================== ESTADO ====================
@@ -104,6 +106,11 @@ onMounted(() => {
 
     if (props.pagoPendiente && props.pagoPendiente.Estado === 'PENDIENTE') {
         toast?.warning('Pago pendiente', 'Tienes un pago pendiente. Genera el QR de nuevo para continuar.')
+    }
+
+    // 🔥 FIX: inicializar fechaEntrega desde el pedido (si viene)
+    if (props.pedido?.FechaEntrega) {
+        fechaEntrega.value = normalizarFecha(props.pedido.FechaEntrega) || props.pedido.FechaEntrega
     }
 })
 
@@ -305,6 +312,64 @@ const fechaPedido = computed(() => {
     return new Date().toLocaleString('es-BO')
 })
 
+// ==================== ENVÍO ====================
+// 🔥 FIX: el estado de envío se maneja con ref + computed, ya no con form inexistente
+const envioInfo = ref(props.envioInfo || null)
+const verificandoEnvio = ref(false)
+let verificarEnvioTimeout = null
+
+const totalConEnvio = computed(() => {
+    if (envioInfo.value?.total_con_envio != null) {
+        return Number(envioInfo.value.total_con_envio)
+    }
+    // 🔥 FIX: antes usaba props.totalGeneral (no existe). Ahora usa el computed real.
+    return Number(totalGeneral.value || 0)
+})
+
+const verificarEnvio = async () => {
+    if (!fechaEntrega.value) {
+        envioInfo.value = null
+        return
+    }
+    verificandoEnvio.value = true
+    try {
+        const { data } = await axios.post(
+            '/operacion/pedidos/clientes-mayoristas/pedidos-clientes/verificar-fecha-envio',
+            {
+                IdPedidoCliente: props.pedido.IdPedidoCliente,
+                FechaEntrega: fechaEntrega.value,
+            }
+        )
+        if (data.success) envioInfo.value = data
+    } catch (e) {
+        console.error('❌ verificarEnvio falló:', {
+            status: e.response?.status,
+            statusText: e.response?.statusText,
+            data: e.response?.data,
+            url: e.config?.url,
+            payload: e.config?.data,
+        })
+        toast?.error(
+            `Error ${e.response?.status || ''}`,
+            e.response?.data?.message || 'No se pudo verificar la fecha'
+        )
+    } finally {
+        verificandoEnvio.value = false
+    }
+}
+
+// 🔥 FIX: debounce para evitar múltiples toasts (input date dispara varias veces)
+watch(fechaEntrega, (nueva) => {
+    if (!nueva) {
+        envioInfo.value = null
+        return
+    }
+    clearTimeout(verificarEnvioTimeout)
+    verificarEnvioTimeout = setTimeout(() => {
+        verificarEnvio()
+    }, 300)
+})
+
 // ==================== MÍNIMOS ====================
 const faltantesGrupo = computed(() =>
     progresoLocal.value.filter(g => !g.Cumple && g.Tipo === 'grupo')
@@ -413,7 +478,7 @@ const recargarProgreso = async () => {
     }
 }
 
-// ==================== WATCH ====================
+// ==================== WATCH VALIDACIÓN FECHA ====================
 watch(fechaEntrega, (nueva) => {
     if (!nueva) {
         errorFechaEntrega.value = ''
@@ -1427,6 +1492,47 @@ const eliminarContenedor = async (item) => {
                                     </span>
                                 </p>
                             </div>
+                        </div>
+
+                        <!-- 🔥 FIX: Banner de envío (gratis / con costo) -->
+                        <div v-if="envioInfo" class="mt-2 p-3 rounded-lg border"
+                            :class="envioInfo.es_gratis ? 'bg-emerald-50 border-emerald-200' : 'bg-amber-50 border-amber-200'">
+                            <div class="flex items-center gap-2">
+                                <i class="fas"
+                                    :class="envioInfo.es_gratis ? 'fa-check-circle text-emerald-600' : 'fa-truck text-amber-600'"></i>
+                                <div class="flex-1">
+                                    <p class="text-sm font-bold"
+                                        :class="envioInfo.es_gratis ? 'text-emerald-800' : 'text-amber-800'">
+                                        {{ envioInfo.dia_nombre }} — {{ envioInfo.es_gratis ? '🎉 Envío GRATIS' : 'Envío con costo' }}
+                                    </p>
+                                    <p v-if="!envioInfo.es_gratis" class="text-[11px] text-amber-700 mt-0.5">
+                                        Subtotal: Bs. {{ formatearPrecio(envioInfo.subtotal) }} +
+                                        Envío: Bs. {{ formatearPrecio(envioInfo.costo_envio) }}
+                                    </p>
+                                    <p v-else class="text-[11px] text-emerald-700 mt-0.5">
+                                        No se cobrará envío para esta fecha.
+                                    </p>
+                                </div>
+                                <p v-if="!envioInfo.es_gratis && envioInfo.costo_envio > 0"
+                                    class="text-lg font-bold text-amber-800">
+                                    Bs. {{ formatearPrecio(envioInfo.costo_envio) }}
+                                </p>
+                            </div>
+                        </div>
+
+                        <!-- 🔥 FIX: total con envío (si aplica) -->
+                        <div v-if="envioInfo && !envioInfo.es_gratis && envioInfo.costo_envio > 0"
+                             class="mt-2 p-2.5 bg-amber-100 border border-amber-300 rounded-lg flex items-center justify-between">
+                            <span class="text-xs font-bold text-amber-900">
+                                <i class="fas fa-calculator mr-1"></i>Total con envío:
+                            </span>
+                            <span class="text-base font-extrabold text-amber-900 tabular-nums">
+                                Bs. {{ formatearPrecio(totalConEnvio) }}
+                            </span>
+                        </div>
+
+                        <div v-if="verificandoEnvio" class="mt-2 text-xs text-gray-500">
+                            <i class="fas fa-spinner fa-spin mr-1"></i> Verificando envío...
                         </div>
 
                         <div class="flex flex-col sm:flex-row items-start gap-2">

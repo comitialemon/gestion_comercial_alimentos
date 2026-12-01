@@ -33,6 +33,8 @@ class PedidoCliente extends Model
         'FechaInserta',
         'IdOperadorActualiza',
         'FechaActualiza',
+        'CostoEnvio',
+        'EnvioGratis',
     ];
 
     protected $casts = [
@@ -42,6 +44,8 @@ class PedidoCliente extends Model
         'TotalContenedores' => 'integer',
         'TotalGeneral' => 'decimal:2',
         'ActivoInactivo' => 'integer',
+        'CostoEnvio'  => 'decimal:2',
+        'EnvioGratis' => 'integer',
     ];
 
     // ==================== CONSTANTES (NUEVO FLUJO LOGÍSTICO) ====================

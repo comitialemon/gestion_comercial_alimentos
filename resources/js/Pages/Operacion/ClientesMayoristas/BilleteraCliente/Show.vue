@@ -260,6 +260,12 @@ const formatearMonto = (monto) => {
     return signo + n.toLocaleString('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
+// ✅ Helper para montos sin signo (subtotal, envío, etc.)
+const formatearPrecio = (valor) => {
+    const n = parseFloat(valor || 0)
+    return n.toLocaleString('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
 const esPositivo = (monto) => parseFloat(monto) >= 0
 
 const getTipoBadge = (tipo) => {
@@ -282,6 +288,31 @@ const getTipoLabel = (tipo) => {
         'ANULACION': 'Anulación',
     }
     return labels[tipo] || tipo
+}
+
+// ✅ ¿Mostrar desglose de envío? Solo para CARGO vinculados a un pedido
+const tieneDesgloseEnvio = (mov) => {
+    return mov.Tipo === 'CARGO' && mov.pedido != null
+}
+
+// ✅ ¿El pedido tuvo envío con costo?
+const pedidoConCostoEnvio = (mov) => {
+    return mov?.pedido
+        && Number(mov.pedido.EnvioGratis) === 0
+        && Number(mov.pedido.CostoEnvio) > 0
+}
+
+// ✅ ¿El pedido tuvo envío gratis?
+const pedidoConEnvioGratis = (mov) => {
+    return mov?.pedido && Number(mov.pedido.EnvioGratis) === 1
+}
+
+// ✅ Subtotal real del pedido (total - envío)
+const subtotalPedido = (mov) => {
+    if (!mov?.pedido) return 0
+    const total = Number(mov.pedido.TotalGeneral) || 0
+    const envio = Number(mov.pedido.CostoEnvio) || 0
+    return Math.max(0, total - envio)
 }
 
 // ==================== LIFECYCLE ====================
@@ -502,6 +533,24 @@ onUnmounted(() => {
                                         </span>
                                     </div>
                                     <p class="text-[11px] text-gray-600 mt-0.5 truncate">{{ mov.Glosa }}</p>
+
+                                    <!-- 🔥 DESGLOSE DE ENVÍO (solo CARGO con pedido) -->
+                                    <div v-if="tieneDesgloseEnvio(mov)" class="mt-1 flex flex-wrap gap-1.5 text-[9px]">
+                                        <span class="px-1.5 py-0.5 bg-gray-100 text-gray-700 rounded">
+                                            <i class="fas fa-box text-[8px] mr-0.5"></i>
+                                            Pedido: Bs. {{ formatearPrecio(subtotalPedido(mov)) }}
+                                        </span>
+                                        <span v-if="pedidoConEnvioGratis(mov)"
+                                              class="px-1.5 py-0.5 bg-emerald-100 text-emerald-700 rounded font-medium">
+                                            <i class="fas fa-check-circle text-[8px] mr-0.5"></i>
+                                            Envío GRATIS
+                                        </span>
+                                        <span v-else-if="pedidoConCostoEnvio(mov)"
+                                              class="px-1.5 py-0.5 bg-amber-100 text-amber-700 rounded font-medium">
+                                            <i class="fas fa-truck text-[8px] mr-0.5"></i>
+                                            Envío: Bs. {{ formatearPrecio(mov.pedido.CostoEnvio) }}
+                                        </span>
+                                    </div>
 
                                     <!-- ✅ FECHAS: F. envío solo si tiene envíos reales -->
                                     <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-0.5 text-[9px] text-gray-400">
