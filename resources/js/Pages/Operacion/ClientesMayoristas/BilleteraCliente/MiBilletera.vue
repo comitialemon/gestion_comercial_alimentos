@@ -120,7 +120,7 @@ const iniciarPolling = () => {
             if (data.success && data.estado === 'PAGADO') {
                 estadoRecarga.value = 'PAGADO'
                 detenerPolling()
-                consultarSaldo()
+                consultarSaldo?.()
                 toast?.success?.('¡Recarga exitosa! Saldo acreditado.')
                 setTimeout(() => cerrarModalRecarga(), 3000)
             } else if (data.estado === 'EXPIRADO' || data.estado === 'ANULADO') {
@@ -166,6 +166,32 @@ const tiempoFormateado = computed(() => {
 })
 
 onUnmounted(() => detenerPolling())
+
+// ============================================================
+// ACTUALIZAR (saldo + historial)
+// ============================================================
+const actualizando = ref(false)
+
+const actualizarDatos = async () => {
+    if (actualizando.value) return
+    actualizando.value = true
+    try {
+        await new Promise((resolve) => {
+            router.reload({
+                only: ['billetera', 'movimientos'],
+                preserveScroll: true,
+                preserveState: true,
+                onFinish: () => resolve(),
+            })
+        })
+        try { await consultarSaldo?.() } catch (_) {}
+        toast?.success?.('Datos actualizados')
+    } catch (e) {
+        toast?.error?.('No se pudo actualizar')
+    } finally {
+        actualizando.value = false
+    }
+}
 
 // ============================================================
 // RESTO
@@ -293,7 +319,7 @@ const subtotalPedido = (mov) => {
         <div class="max-w-4xl mx-auto px-3 py-4">
 
             <!-- SIN BILLETERA -->
-            <div v-if="!tieneBilletera" class="bg-white rounded-xl shadow-sm p-12 text-center">
+            <div v-if="!tieneBilletera" class="bg-white rounded-xl shadow-sm p-8 sm:p-12 text-center">
                 <div class="w-20 h-20 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4">
                     <i class="fas fa-wallet text-gray-400 text-3xl"></i>
                 </div>
@@ -311,19 +337,19 @@ const subtotalPedido = (mov) => {
             <div v-else>
                 <!-- HEADER -->
                 <div
-                    class="rounded-2xl shadow-lg p-6 mb-4 text-white relative overflow-hidden"
+                    class="rounded-2xl shadow-lg p-5 sm:p-6 mb-4 text-white relative overflow-hidden"
                     :class="estaActiva ? 'bg-gradient-to-br from-primary-600 to-primary-800' : 'bg-gradient-to-br from-gray-600 to-gray-800'"
                 >
                     <div class="relative z-10">
-                        <div class="flex items-center justify-between flex-wrap gap-3">
-                            <div>
+                        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                            <div class="min-w-0">
                                 <p class="text-xs uppercase tracking-wider opacity-80 flex items-center gap-2">
                                     <i :class="estaActiva ? 'fas fa-wallet' : 'fas fa-lock'"></i>
                                     {{ estaActiva ? 'Saldo disponible' : 'Billetera inactiva (saldo congelado)' }}
                                 </p>
-                                <p class="text-4xl sm:text-5xl font-bold mt-2">Bs. {{ saldoFormateado }}</p>
+                                <p class="text-3xl sm:text-4xl md:text-5xl font-bold mt-2 break-words">Bs. {{ saldoFormateado }}</p>
                             </div>
-                            <div class="text-right">
+                            <div class="sm:text-right">
                                 <p class="text-[10px] opacity-70 uppercase">Estado</p>
                                 <p class="text-sm font-bold">
                                     <i :class="estaActiva ? 'fas fa-check-circle' : 'fas fa-lock'"></i>
@@ -363,21 +389,27 @@ const subtotalPedido = (mov) => {
 
                 <!-- HISTORIAL -->
                 <div class="bg-white rounded-xl shadow-sm overflow-hidden">
-                    <div class="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
-                        <div>
-                            <h3 class="font-bold text-gray-800 text-sm">
+                    <div class="px-4 py-3 border-b border-gray-100 flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                            <h3 class="font-bold text-gray-800 text-sm truncate">
                                 <i class="fas fa-history text-primary-500 mr-2"></i> Historial de movimientos
                             </h3>
-                            <p class="text-[10px] text-gray-400">Todos los movimientos de tu billetera</p>
+                            <p class="text-[10px] text-gray-400 truncate">Todos los movimientos de tu billetera</p>
                         </div>
-                        <button @click="consultarSaldo" class="text-xs text-gray-500 hover:text-gray-700 transition" title="Actualizar">
-                            <i class="fas fa-sync-alt"></i>
+                        <button
+                            @click="actualizarDatos"
+                            :disabled="actualizando"
+                            class="flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-gray-600 bg-gray-50 hover:bg-gray-100 hover:text-gray-800 border border-gray-200 rounded-lg transition disabled:opacity-60 disabled:cursor-not-allowed"
+                            title="Actualizar saldo e historial"
+                        >
+                            <i class="fas fa-sync-alt" :class="{ 'fa-spin': actualizando }"></i>
+                            <span class="hidden sm:inline">{{ actualizando ? 'Actualizando…' : 'Actualizar' }}</span>
                         </button>
                     </div>
 
                     <div v-if="movimientos?.data?.length > 0" class="divide-y divide-gray-100">
-                        <div v-for="mov in movimientos.data" :key="mov.IdMovimiento" class="px-4 py-3 hover:bg-gray-50 transition">
-                            <div class="flex items-center gap-3">
+                        <div v-for="mov in movimientos.data" :key="mov.IdMovimiento" class="px-3 sm:px-4 py-3 hover:bg-gray-50 transition">
+                            <div class="flex items-start gap-3">
                                 <div class="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0"
                                      :class="esRecargaQR(mov) ? 'bg-blue-100' : (esPositivo(mov.Monto) ? 'bg-green-100' : 'bg-red-100')">
                                     <i :class="getTipoIcono(mov.Tipo, mov)" class="text-sm" :style="{ color: getIconoColor(mov) }"></i>
@@ -387,7 +419,7 @@ const subtotalPedido = (mov) => {
                                         <span class="px-2 py-0.5 text-[10px] rounded-full font-medium" :class="getTipoBadge(mov.Tipo, mov)">
                                             {{ getTipoLabel(mov.Tipo, mov) }}
                                         </span>
-                                        <span v-if="esRecargaQR(mov)" class="text-[10px] text-blue-600 font-mono">
+                                        <span v-if="esRecargaQR(mov)" class="text-[10px] text-blue-600 font-mono truncate max-w-[120px]">
                                             {{ mov.ReferenciaPago }}
                                         </span>
                                     </div>
@@ -429,7 +461,7 @@ const subtotalPedido = (mov) => {
                         </div>
                     </div>
 
-                    <div v-else class="p-12 text-center">
+                    <div v-else class="p-8 sm:p-12 text-center">
                         <div class="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-3">
                             <i class="fas fa-inbox text-gray-400 text-xl"></i>
                         </div>
@@ -437,8 +469,8 @@ const subtotalPedido = (mov) => {
                         <p class="text-xs text-gray-400 mt-1">Cuando el encargado te cargue saldo o hagas un pedido, aparecerán aquí.</p>
                     </div>
 
-                    <div v-if="movimientos?.links?.length > 3" class="px-4 py-3 border-t border-gray-100 flex justify-center">
-                        <div class="flex gap-1 flex-wrap">
+                    <div v-if="movimientos?.links?.length > 3" class="px-3 sm:px-4 py-3 border-t border-gray-100 flex justify-center">
+                        <div class="flex gap-1 flex-wrap justify-center">
                             <Link
                                 v-for="link in movimientos.links"
                                 :key="link.label"
@@ -459,19 +491,19 @@ const subtotalPedido = (mov) => {
         </div>
 
         <!-- MODAL RECARGA QR -->
-        <div v-if="mostrarModalRecarga" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-3" @click.self="cerrarModalRecarga">
-            <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+        <div v-if="mostrarModalRecarga" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-3 py-4 overflow-y-auto" @click.self="cerrarModalRecarga">
+            <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden my-auto">
 
-                <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
-                    <h3 class="font-bold text-gray-800 flex items-center gap-2">
+                <div class="px-4 sm:px-5 py-3 sm:py-4 border-b border-gray-100 flex items-center justify-between">
+                    <h3 class="font-bold text-gray-800 flex items-center gap-2 text-sm sm:text-base">
                         <i class="fas fa-qrcode text-primary-600"></i> Recargar con QR
                     </h3>
-                    <button @click="cerrarModalRecarga" class="text-gray-400 hover:text-gray-600">
+                    <button @click="cerrarModalRecarga" class="text-gray-400 hover:text-gray-600 p-1">
                         <i class="fas fa-times"></i>
                     </button>
                 </div>
 
-                <div v-if="!recargaActiva" class="p-5">
+                <div v-if="!recargaActiva" class="p-4 sm:p-5">
                     <label class="block text-sm font-medium text-gray-700 mb-2">Monto a recargar (Bs.)</label>
                     <input
                         v-model="montoRecarga"
@@ -512,13 +544,13 @@ const subtotalPedido = (mov) => {
                     </button>
                 </div>
 
-                <div v-else class="p-5 text-center">
+                <div v-else class="p-4 sm:p-5 text-center">
                     <div v-if="estadoRecarga === 'PENDIENTE'">
                         <p class="text-sm text-gray-600 mb-1">Escanea este QR desde tu app bancaria</p>
                         <p class="text-2xl font-bold text-primary-700 mb-3">Bs. {{ formatearPrecio(recargaActiva.Monto) }}</p>
 
                         <div class="bg-white p-3 rounded-xl border-2 border-gray-200 inline-block">
-                            <img :src="'data:image/png;base64,' + recargaActiva.QrImage" alt="QR de recarga" class="w-56 h-56 object-contain" />
+                            <img :src="'data:image/png;base64,' + recargaActiva.QrImage" alt="QR de recarga" class="w-48 h-48 sm:w-56 sm:h-56 object-contain" />
                         </div>
 
                         <div class="mt-4 flex items-center justify-center gap-2 text-sm">
