@@ -267,26 +267,49 @@ const onKeydownGuia = (e, idx) => {
 
 // ==================== CONFIRMAR DESPACHO ====================
 const confirmarCambioEstado = async () => {
-    const guiasValidas = guias.value.filter(g => g.transportadoraObj)
-    if (guiasValidas.length === 0) {
-        toast?.warning('Atención', 'Agrega al menos una guía con transportadora.')
-        return
-    }
-    if (guiasValidas.some(g => !g.id_fecha_envio)) {
-        toast?.warning('Atención', 'Selecciona la fecha de envío real en todas las guías.')
+    if (subTab.value === 'provincia') {
+        const guiasValidas = guias.value.filter(g => g.transportadoraObj)
+        if (guiasValidas.length === 0) {
+            toast?.error('No se puede enviar sin guías', 'Debes agregar al menos una guía con transportadora para enviar a transportadora.')
+            return
+        }
+        if (guiasValidas.some(g => !g.id_fecha_envio)) {
+            toast?.error('Atención', 'Selecciona la fecha de envío real en todas las guías.')
+            return
+        }
+
+        const payload = {
+            modo: 'despacho',
+            nuevo_estado: 'En Transportadora',
+            guias: guiasValidas.map(g => ({
+                id_transportadora: g.transportadoraObj.IdTransportadora,
+                numero_guia: g.numero_guia || null,
+                costo_envio: Number(g.costo_envio) || 0,
+                id_fecha_envio: g.id_fecha_envio || null,
+                observacion: g.observacion || null,
+            })),
+        }
+
+        try {
+            const response = await axios.post(
+                `/operacion/pedidos/clientes-mayoristas/distribucion/${pedidoSeleccionado.value.IdPedidoCliente}/cambiar-estado`,
+                payload
+            )
+            if (response.data.success) {
+                toast?.success('Éxito', response.data.message)
+                cerrarModalEstado()
+                router.reload()
+            }
+        } catch (error) {
+            toast?.error('Error', error.response?.data?.message || 'Error al cambiar estado')
+        }
         return
     }
 
     const payload = {
         modo: 'despacho',
         nuevo_estado: 'En Transportadora',
-        guias: guiasValidas.map(g => ({
-            id_transportadora: g.transportadoraObj.IdTransportadora,
-            numero_guia: g.numero_guia || null,
-            costo_envio: Number(g.costo_envio) || 0,
-            id_fecha_envio: g.id_fecha_envio || null,   // ✅ NUEVO
-            observacion: g.observacion || null,
-        })),
+        guias: [],
     }
 
     try {
@@ -884,7 +907,7 @@ onUnmounted(() => {
                     <button @click="cerrarModalEstado" class="px-3 py-2 sm:py-1.5 text-xs text-gray-700 bg-gray-200 hover:bg-gray-300 rounded-md transition min-h-[40px] sm:min-h-0">
                         Cancelar
                     </button>
-                    <button @click="confirmarCambioEstado" class="px-3 py-2 sm:py-1.5 text-xs bg-primary-600 hover:bg-primary-700 text-white rounded-md transition flex items-center gap-1.5 font-medium min-h-[40px] sm:min-h-0">
+                    <button @click="confirmarCambioEstado" class="...">
                         <i class="fas fa-check text-[10px]"></i> Despachar ({{ guias.length }})
                     </button>
                 </div>

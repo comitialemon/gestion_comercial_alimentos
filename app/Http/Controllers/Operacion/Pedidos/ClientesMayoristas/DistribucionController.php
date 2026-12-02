@@ -275,15 +275,15 @@ class DistribucionController extends Controller
                     ->where('opc.IdOperador', $pedido->IdOperador)
                     ->where('opc.IdCliente', $clienteId)
                     ->where('osdb.IdSucursal', $pedido->IdSucursal)
-                    ->first(['opc.Ciudad']);
+                    ->first(['opc.Ciudad', 'opc.Provincia']);
 
-                $esCiudad = $asignacion ? (bool) $asignacion->Ciudad : false;
+                $esProvincia = $asignacion ? (bool) $asignacion->Provincia : false;
 
-                if (!$esCiudad && $guias->isEmpty()) {
+                if ($esProvincia && $guias->isEmpty()) {
                     $conexion->rollBack();
                     return response()->json([
                         'success' => false,
-                        'message' => 'Debes agregar al menos una guía con transportadora para envíos a provincia.'
+                        'message' => 'No se puede enviar a transportadora sin guías. Debes agregar al menos una guía con transportadora.'
                     ], 422);
                 }
             }
@@ -296,10 +296,8 @@ class DistribucionController extends Controller
                 'FechaActualiza'      => now(),
             ]);
 
-            // Crear N envíos
             if ($nuevoEstado === 'En Transportadora' && $guias->isNotEmpty()) {
                 foreach ($guias as $guia) {
-                    // ✅ Validar fecha abierta (global o auxiliar por sucursal)
                     if (!$this->fechaEsAbierta((int) $guia['id_fecha_envio'], $clienteId, $pedido->IdSucursal)) {
                         $conexion->rollBack();
                         return response()->json([

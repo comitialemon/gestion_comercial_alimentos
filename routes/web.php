@@ -1768,7 +1768,14 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
 
                     Route::get('/listar', [EnvioController::class, 'getEnvios'])
                         ->name('operacion.pedidos.clientes-mayoristas.envios.listar');
+                    Route::get('/sin-guias', [EnvioController::class, 'pedidosSinGuias'])
+                        ->name('operacion.pedidos.clientes-mayoristas.envios.sin-guias');
 
+                    Route::get('/sin-guias/listar', [EnvioController::class, 'getPedidosSinGuias'])
+                        ->name('operacion.pedidos.clientes-mayoristas.envios.sin-guias.listar');
+
+                    Route::post('/{idPedido}/agregar-guias', [EnvioController::class, 'agregarGuias'])
+                        ->name('operacion.pedidos.clientes-mayoristas.envios.agregar-guias');
                     Route::post('/{id}/abrir', [EnvioController::class, 'abrir'])
                         ->name('operacion.pedidos.clientes-mayoristas.envios.abrir');
 
