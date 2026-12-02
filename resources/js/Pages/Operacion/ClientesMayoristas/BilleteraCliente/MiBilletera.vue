@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject } from 'vue'
+import { computed, inject, ref, onUnmounted } from 'vue'
 import { Link, router, usePage } from '@inertiajs/vue3'
 import AppLayout from '@/Layouts/AppLayout.vue'
 import { useBilletera } from '@/Composables/useBilletera'
@@ -11,16 +11,165 @@ const page = usePage()
 const { consultarSaldo } = useBilletera()
 
 const props = defineProps({
-    billetera: {
-        type: Object,
-        default: null
-    },
-    movimientos: {
-        type: Object,
-        default: null
-    },
+    billetera: { type: Object, default: null },
+    movimientos: { type: Object, default: null },
 })
 
+// ============================================================
+// RECARGA QR
+// ============================================================
+const mostrarModalRecarga = ref(false)
+const montoRecarga = ref('')
+const generandoQR = ref(false)
+const recargaActiva = ref(null)
+const estadoRecarga = ref('PENDIENTE')
+const segundosRestantes = ref(0)
+const errorRecarga = ref(null)
+let pollingInterval = null
+let countdownInterval = null
+
+const montosRapidos = [50, 100, 200, 500]
+
+const abrirModalRecarga = () => {
+    if (!estaActiva.value) {
+        toast?.warning?.('Tu billetera está inactiva. Contacta al encargado.')
+        return
+    }
+    mostrarModalRecarga.value = true
+    montoRecarga.value = ''
+    recargaActiva.value = null
+    estadoRecarga.value = 'PENDIENTE'
+    segundosRestantes.value = 0
+    errorRecarga.value = null
+}
+
+const cerrarModalRecarga = () => {
+    detenerPolling()
+    mostrarModalRecarga.value = false
+    recargaActiva.value = null
+    montoRecarga.value = ''
+    estadoRecarga.value = 'PENDIENTE'
+}
+
+const setMontoRapido = (m) => { montoRecarga.value = String(m) }
+
+const generarQR = async () => {
+    const monto = parseFloat(montoRecarga.value)
+    if (!monto || monto < 1) {
+        errorRecarga.value = 'Ingresa un monto válido (mínimo Bs. 1)'
+        return
+    }
+    if (monto > 11810) {
+        errorRecarga.value = 'El monto máximo es Bs. 11.810'
+        return
+    }
+
+    generandoQR.value = true
+    errorRecarga.value = null
+
+    try {
+        const url = '/operacion/pedidos/clientes-mayoristas/mi-billetera/recarga-qr/generar'
+        const csrf = document.querySelector('meta[name="csrf-token"]')?.content
+        const res = await fetch(url, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'X-CSRF-TOKEN': csrf,
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            credentials: 'same-origin',
+            body: JSON.stringify({ Monto: monto }),
+        })
+        const data = await res.json()
+
+        if (!res.ok || !data.success) {
+            throw new Error(data.message || 'Error al generar QR')
+        }
+
+        recargaActiva.value = data.recarga
+        estadoRecarga.value = 'PENDIENTE'
+        segundosRestantes.value = data.recarga.ExpiraEnSegundos ?? 900
+        iniciarPolling()
+    } catch (e) {
+        errorRecarga.value = e.message
+    } finally {
+        generandoQR.value = false
+    }
+}
+
+const iniciarPolling = () => {
+    detenerPolling()
+    countdownInterval = setInterval(() => {
+        if (segundosRestantes.value > 0) segundosRestantes.value--
+        if (segundosRestantes.value === 0 && estadoRecarga.value === 'PENDIENTE') {
+            estadoRecarga.value = 'EXPIRADO'
+            detenerPolling()
+        }
+    }, 1000)
+
+    pollingInterval = setInterval(async () => {
+        if (!recargaActiva.value || estadoRecarga.value !== 'PENDIENTE') return
+        try {
+            const url = `/operacion/pedidos/clientes-mayoristas/mi-billetera/recarga-qr/${recargaActiva.value.IdRecarga}/estado`
+            const res = await fetch(url, {
+                headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                credentials: 'same-origin',
+            })
+            const data = await res.json()
+            if (data.success && data.estado === 'PAGADO') {
+                estadoRecarga.value = 'PAGADO'
+                detenerPolling()
+                consultarSaldo()
+                toast?.success?.('¡Recarga exitosa! Saldo acreditado.')
+                setTimeout(() => cerrarModalRecarga(), 3000)
+            } else if (data.estado === 'EXPIRADO' || data.estado === 'ANULADO') {
+                estadoRecarga.value = data.estado
+                detenerPolling()
+            } else if (data.segundos_restantes !== undefined) {
+                segundosRestantes.value = data.segundos_restantes
+            }
+        } catch (e) { /* silencioso */ }
+    }, 5000)
+}
+
+const detenerPolling = () => {
+    if (pollingInterval) { clearInterval(pollingInterval); pollingInterval = null }
+    if (countdownInterval) { clearInterval(countdownInterval); countdownInterval = null }
+}
+
+const cancelarRecarga = async () => {
+    if (!recargaActiva.value) return
+    try {
+        const url = `/operacion/pedidos/clientes-mayoristas/mi-billetera/recarga-qr/${recargaActiva.value.IdRecarga}/cancelar`
+        const csrf = document.querySelector('meta[name="csrf-token"]')?.content
+        await fetch(url, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'X-CSRF-TOKEN': csrf,
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            credentials: 'same-origin',
+        })
+        toast?.info?.('QR cancelado.')
+    } catch (e) { /* silencioso */ }
+    detenerPolling()
+    cerrarModalRecarga()
+}
+
+const tiempoFormateado = computed(() => {
+    const m = Math.floor(segundosRestantes.value / 60)
+    const s = segundosRestantes.value % 60
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+})
+
+onUnmounted(() => detenerPolling())
+
+// ============================================================
+// RESTO
+// ============================================================
 const tieneBilletera = computed(() => props.billetera !== null)
 const estaActiva = computed(() => props.billetera?.ActivoInactivo === 0)
 const saldoFormateado = computed(() => {
@@ -31,15 +180,11 @@ const saldoFormateado = computed(() => {
 const formatearFechaHora = (fecha) => {
     if (!fecha) return '-'
     return new Date(fecha).toLocaleString('es-BO', {
-        day: '2-digit',
-        month: '2-digit',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit'
+        day: '2-digit', month: '2-digit', year: 'numeric',
+        hour: '2-digit', minute: '2-digit'
     })
 }
 
-// ✅ Fecha simple (d/m/Y) para fecha real de envío
 const formatearFecha = (fecha) => {
     if (!fecha) return '-'
     const ymd = String(fecha).slice(0, 10)
@@ -48,20 +193,22 @@ const formatearFecha = (fecha) => {
     return `${d}/${m}/${y}`
 }
 
-// ✅ ¿El movimiento tiene envíos reales asociados?
 const tieneEnvio = (mov) => {
     const envios = mov?.pedido?.envios || []
     return envios.some(e => e?.fecha_envio?.Fecha)
 }
 
-// ✅ Fecha real del envío (el más reciente con fecha válida)
 const getFechaEnvio = (mov) => {
     const envios = mov?.pedido?.envios || []
     const envio = [...envios].reverse().find(e => e?.fecha_envio?.Fecha)
     return envio ? formatearFecha(envio.fecha_envio.Fecha) : '-'
 }
 
-const getTipoBadge = (tipo) => {
+// 🔥 ¿Es recarga por QR?
+const esRecargaQR = (mov) => mov.Tipo === 'ABONO' && mov.OrigenPago === 'QR_BANCO'
+
+const getTipoBadge = (tipo, mov) => {
+    if (esRecargaQR(mov)) return 'bg-blue-100 text-blue-800'
     const badges = {
         'ABONO': 'bg-green-100 text-green-800',
         'CARGO': 'bg-red-100 text-red-800',
@@ -69,11 +216,14 @@ const getTipoBadge = (tipo) => {
         'AJUSTE_NEGATIVO': 'bg-orange-100 text-orange-800',
         'ANULACION': 'bg-purple-100 text-purple-800',
         'DEVOLUCION': 'bg-yellow-100 text-yellow-800',
+        'TRANSFERENCIA_OUT': 'bg-orange-100 text-orange-800',
+        'TRANSFERENCIA_IN': 'bg-green-100 text-green-800',
     }
     return badges[tipo] || 'bg-gray-100 text-gray-800'
 }
 
-const getTipoLabel = (tipo) => {
+const getTipoLabel = (tipo, mov) => {
+    if (esRecargaQR(mov)) return 'Recarga QR'
     const labels = {
         'ABONO': 'Abono',
         'CARGO': 'Pedido',
@@ -81,11 +231,14 @@ const getTipoLabel = (tipo) => {
         'AJUSTE_NEGATIVO': 'Ajuste (−)',
         'ANULACION': 'Anulación',
         'DEVOLUCION': 'Devolución',
+        'TRANSFERENCIA_OUT': 'Cobro envío',
+        'TRANSFERENCIA_IN': 'Transferencia',
     }
     return labels[tipo] || tipo
 }
 
-const getTipoIcono = (tipo) => {
+const getTipoIcono = (tipo, mov) => {
+    if (esRecargaQR(mov)) return 'fa-qrcode'
     const iconos = {
         'ABONO': 'fa-arrow-down',
         'CARGO': 'fa-shopping-cart',
@@ -93,8 +246,15 @@ const getTipoIcono = (tipo) => {
         'AJUSTE_NEGATIVO': 'fa-minus',
         'ANULACION': 'fa-undo',
         'DEVOLUCION': 'fa-undo-alt',
+        'TRANSFERENCIA_OUT': 'fa-truck',
+        'TRANSFERENCIA_IN': 'fa-exchange-alt',
     }
     return iconos[tipo] || 'fa-circle'
+}
+
+const getIconoColor = (mov) => {
+    if (esRecargaQR(mov)) return '#2563eb'
+    return esPositivo(mov.Monto) ? '#16a34a' : '#dc2626'
 }
 
 const formatearMonto = (monto) => {
@@ -103,7 +263,6 @@ const formatearMonto = (monto) => {
     return signo + n.toLocaleString('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
-// ✅ Helper para montos sin signo (subtotal, envío, etc.)
 const formatearPrecio = (valor) => {
     const n = parseFloat(valor || 0)
     return n.toLocaleString('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -111,24 +270,16 @@ const formatearPrecio = (valor) => {
 
 const esPositivo = (monto) => parseFloat(monto) >= 0
 
-// ✅ ¿Mostrar desglose de envío? Solo para CARGO vinculados a un pedido
-const tieneDesgloseEnvio = (mov) => {
-    return mov.Tipo === 'CARGO' && mov.pedido != null
-}
+const tieneDesgloseEnvio = (mov) => mov.Tipo === 'CARGO' && mov.pedido != null
 
-// ✅ ¿El pedido tuvo envío con costo?
 const pedidoConCostoEnvio = (mov) => {
-    return mov?.pedido
-        && Number(mov.pedido.EnvioGratis) === 0
-        && Number(mov.pedido.CostoEnvio) > 0
+    return mov?.pedido && Number(mov.pedido.EnvioGratis) === 0 && Number(mov.pedido.CostoEnvio) > 0
 }
 
-// ✅ ¿El pedido tuvo envío gratis?
 const pedidoConEnvioGratis = (mov) => {
     return mov?.pedido && Number(mov.pedido.EnvioGratis) === 1
 }
 
-// ✅ Subtotal real del pedido (total - envío)
 const subtotalPedido = (mov) => {
     if (!mov?.pedido) return 0
     const total = Number(mov.pedido.TotalGeneral) || 0
@@ -141,36 +292,27 @@ const subtotalPedido = (mov) => {
     <div class="min-h-screen bg-gray-100 pb-10">
         <div class="max-w-4xl mx-auto px-3 py-4">
 
-            <!-- ============================================================ -->
             <!-- SIN BILLETERA -->
-            <!-- ============================================================ -->
             <div v-if="!tieneBilletera" class="bg-white rounded-xl shadow-sm p-12 text-center">
                 <div class="w-20 h-20 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4">
                     <i class="fas fa-wallet text-gray-400 text-3xl"></i>
                 </div>
                 <h3 class="text-base font-semibold text-gray-700">No tienes billetera</h3>
-                <p class="text-sm text-gray-400 mt-1">
-                    Contacta al encargado para que te cree una billetera.
-                </p>
+                <p class="text-sm text-gray-400 mt-1">Contacta al encargado para que te cree una billetera.</p>
                 <Link
                     href="/operacion/pedidos/clientes-mayoristas/pedidos-clientes"
                     class="inline-block mt-4 px-4 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-lg text-sm transition"
                 >
-                    <i class="fas fa-arrow-left mr-1"></i>
-                    Volver a pedidos
+                    <i class="fas fa-arrow-left mr-1"></i> Volver a pedidos
                 </Link>
             </div>
 
-            <!-- ============================================================ -->
             <!-- CON BILLETERA -->
-            <!-- ============================================================ -->
             <div v-else>
-                <!-- HEADER TIPO AMAZON -->
+                <!-- HEADER -->
                 <div
                     class="rounded-2xl shadow-lg p-6 mb-4 text-white relative overflow-hidden"
-                    :class="estaActiva
-                        ? 'bg-gradient-to-br from-primary-600 to-primary-800'
-                        : 'bg-gradient-to-br from-gray-600 to-gray-800'"
+                    :class="estaActiva ? 'bg-gradient-to-br from-primary-600 to-primary-800' : 'bg-gradient-to-br from-gray-600 to-gray-800'"
                 >
                     <div class="relative z-10">
                         <div class="flex items-center justify-between flex-wrap gap-3">
@@ -179,9 +321,7 @@ const subtotalPedido = (mov) => {
                                     <i :class="estaActiva ? 'fas fa-wallet' : 'fas fa-lock'"></i>
                                     {{ estaActiva ? 'Saldo disponible' : 'Billetera inactiva (saldo congelado)' }}
                                 </p>
-                                <p class="text-4xl sm:text-5xl font-bold mt-2">
-                                    Bs. {{ saldoFormateado }}
-                                </p>
+                                <p class="text-4xl sm:text-5xl font-bold mt-2">Bs. {{ saldoFormateado }}</p>
                             </div>
                             <div class="text-right">
                                 <p class="text-[10px] opacity-70 uppercase">Estado</p>
@@ -192,24 +332,30 @@ const subtotalPedido = (mov) => {
                             </div>
                         </div>
 
+                        <div class="mt-4">
+                            <button
+                                @click="abrirModalRecarga"
+                                :disabled="!estaActiva"
+                                class="w-full sm:w-auto px-5 py-2.5 bg-white text-primary-700 font-bold rounded-lg hover:bg-gray-100 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                            >
+                                <i class="fas fa-qrcode"></i>
+                                Recargar con QR
+                            </button>
+                        </div>
+
                         <div v-if="!estaActiva" class="mt-4 p-3 bg-white/10 rounded-lg text-xs">
                             <i class="fas fa-info-circle mr-1"></i>
                             Tu billetera está inactiva. Contacta al encargado para reactivarla.
                         </div>
 
-                        <!-- Stats -->
                         <div class="grid grid-cols-2 gap-3 mt-4 pt-4 border-t border-white/20">
                             <div>
                                 <p class="text-[10px] opacity-70 uppercase">Total cargado</p>
-                                <p class="text-sm font-semibold">
-                                    Bs. {{ parseFloat(billetera.TotalCargado || 0).toLocaleString('es-BO', { minimumFractionDigits: 2 }) }}
-                                </p>
+                                <p class="text-sm font-semibold">Bs. {{ parseFloat(billetera.TotalCargado || 0).toLocaleString('es-BO', { minimumFractionDigits: 2 }) }}</p>
                             </div>
                             <div>
                                 <p class="text-[10px] opacity-70 uppercase">Total consumido</p>
-                                <p class="text-sm font-semibold">
-                                    Bs. {{ parseFloat(billetera.TotalConsumido || 0).toLocaleString('es-BO', { minimumFractionDigits: 2 }) }}
-                                </p>
+                                <p class="text-sm font-semibold">Bs. {{ parseFloat(billetera.TotalConsumido || 0).toLocaleString('es-BO', { minimumFractionDigits: 2 }) }}</p>
                             </div>
                         </div>
                     </div>
@@ -220,99 +366,59 @@ const subtotalPedido = (mov) => {
                     <div class="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
                         <div>
                             <h3 class="font-bold text-gray-800 text-sm">
-                                <i class="fas fa-history text-primary-500 mr-2"></i>
-                                Historial de movimientos
+                                <i class="fas fa-history text-primary-500 mr-2"></i> Historial de movimientos
                             </h3>
-                            <p class="text-[10px] text-gray-400">
-                                Todos los movimientos de tu billetera
-                            </p>
+                            <p class="text-[10px] text-gray-400">Todos los movimientos de tu billetera</p>
                         </div>
-                        <button
-                            @click="consultarSaldo"
-                            class="text-xs text-gray-500 hover:text-gray-700 transition"
-                            title="Actualizar"
-                        >
+                        <button @click="consultarSaldo" class="text-xs text-gray-500 hover:text-gray-700 transition" title="Actualizar">
                             <i class="fas fa-sync-alt"></i>
                         </button>
                     </div>
 
                     <div v-if="movimientos?.data?.length > 0" class="divide-y divide-gray-100">
-                        <div
-                            v-for="mov in movimientos.data"
-                            :key="mov.IdMovimiento"
-                            class="px-4 py-3 hover:bg-gray-50 transition"
-                        >
+                        <div v-for="mov in movimientos.data" :key="mov.IdMovimiento" class="px-4 py-3 hover:bg-gray-50 transition">
                             <div class="flex items-center gap-3">
-                                <!-- Icono -->
-                                <div
-                                    class="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0"
-                                    :class="esPositivo(mov.Monto) ? 'bg-green-100' : 'bg-red-100'"
-                                >
-                                    <i
-                                        :class="getTipoIcono(mov.Tipo)"
-                                        class="text-sm"
-                                        :style="{ color: esPositivo(mov.Monto) ? '#16a34a' : '#dc2626' }"
-                                    ></i>
+                                <div class="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0"
+                                     :class="esRecargaQR(mov) ? 'bg-blue-100' : (esPositivo(mov.Monto) ? 'bg-green-100' : 'bg-red-100')">
+                                    <i :class="getTipoIcono(mov.Tipo, mov)" class="text-sm" :style="{ color: getIconoColor(mov) }"></i>
                                 </div>
-
-                                <!-- Info -->
                                 <div class="flex-1 min-w-0">
                                     <div class="flex items-center gap-2 flex-wrap">
-                                        <span
-                                            class="px-2 py-0.5 text-[10px] rounded-full font-medium"
-                                            :class="getTipoBadge(mov.Tipo)"
-                                        >
-                                            {{ getTipoLabel(mov.Tipo) }}
+                                        <span class="px-2 py-0.5 text-[10px] rounded-full font-medium" :class="getTipoBadge(mov.Tipo, mov)">
+                                            {{ getTipoLabel(mov.Tipo, mov) }}
+                                        </span>
+                                        <span v-if="esRecargaQR(mov)" class="text-[10px] text-blue-600 font-mono">
+                                            {{ mov.ReferenciaPago }}
                                         </span>
                                     </div>
-                                    <p class="text-xs text-gray-600 mt-0.5 truncate">
-                                        {{ mov.Glosa }}
-                                    </p>
-
-                                    <!-- 🔥 DESGLOSE DE ENVÍO (solo CARGO con pedido) -->
+                                    <p class="text-xs text-gray-600 mt-0.5 truncate">{{ mov.Glosa }}</p>
                                     <div v-if="tieneDesgloseEnvio(mov)" class="mt-1 flex flex-wrap gap-1.5 text-[10px]">
                                         <span class="px-1.5 py-0.5 bg-gray-100 text-gray-700 rounded">
-                                            <i class="fas fa-box text-[9px] mr-1"></i>
-                                            Pedido: Bs. {{ formatearPrecio(subtotalPedido(mov)) }}
+                                            <i class="fas fa-box text-[9px] mr-1"></i> Pedido: Bs. {{ formatearPrecio(subtotalPedido(mov)) }}
                                         </span>
-                                        <span v-if="pedidoConEnvioGratis(mov)"
-                                              class="px-1.5 py-0.5 bg-emerald-100 text-emerald-700 rounded font-medium">
-                                            <i class="fas fa-check-circle text-[9px] mr-1"></i>
-                                            Envío GRATIS
+                                        <span v-if="pedidoConEnvioGratis(mov)" class="px-1.5 py-0.5 bg-emerald-100 text-emerald-700 rounded font-medium">
+                                            <i class="fas fa-check-circle text-[9px] mr-1"></i> Envío GRATIS
                                         </span>
-                                        <span v-else-if="pedidoConCostoEnvio(mov)"
-                                              class="px-1.5 py-0.5 bg-amber-100 text-amber-700 rounded font-medium">
-                                            <i class="fas fa-truck text-[9px] mr-1"></i>
-                                            Envío: Bs. {{ formatearPrecio(mov.pedido.CostoEnvio) }}
+                                        <span v-else-if="pedidoConCostoEnvio(mov)" class="px-1.5 py-0.5 bg-amber-100 text-amber-700 rounded font-medium">
+                                            <i class="fas fa-truck text-[9px] mr-1"></i> Envío: Bs. {{ formatearPrecio(mov.pedido.CostoEnvio) }}
                                         </span>
                                     </div>
-
-                                    <!-- ✅ FECHAS: F. envío solo si tiene envíos reales -->
                                     <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-1 text-[10px] text-gray-400">
                                         <span v-if="tieneEnvio(mov)">
                                             <i class="fas fa-truck mr-1 text-[9px]"></i>
-                                            <strong class="text-gray-500">F. envío:</strong>
-                                            {{ getFechaEnvio(mov) }}
+                                            <strong class="text-gray-500">F. envío:</strong> {{ getFechaEnvio(mov) }}
                                         </span>
                                         <span>
                                             <i class="fas fa-clock mr-1 text-[9px]"></i>
-                                            <strong class="text-gray-500">F. registro:</strong>
-                                            {{ formatearFechaHora(mov.FechaMovimiento) }}
+                                            <strong class="text-gray-500">F. registro:</strong> {{ formatearFechaHora(mov.FechaMovimiento) }}
                                         </span>
                                     </div>
-
                                     <p v-if="mov.pedido" class="text-[10px] text-gray-400 mt-0.5">
-                                        <i class="fas fa-receipt mr-1"></i>
-                                        Pedido #{{ mov.pedido.NumeroPedido || 'Nuevo' }}
+                                        <i class="fas fa-receipt mr-1"></i> Pedido #{{ mov.pedido.NumeroPedido || 'Nuevo' }}
                                     </p>
                                 </div>
-
-                                <!-- Monto -->
                                 <div class="text-right flex-shrink-0">
-                                    <p
-                                        class="text-sm font-bold"
-                                        :class="esPositivo(mov.Monto) ? 'text-green-600' : 'text-red-600'"
-                                    >
+                                    <p class="text-sm font-bold" :class="esPositivo(mov.Monto) ? 'text-green-600' : 'text-red-600'">
                                         {{ formatearMonto(mov.Monto) }}
                                     </p>
                                     <p class="text-[10px] text-gray-400">
@@ -323,18 +429,14 @@ const subtotalPedido = (mov) => {
                         </div>
                     </div>
 
-                    <!-- Sin movimientos -->
                     <div v-else class="p-12 text-center">
                         <div class="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-3">
                             <i class="fas fa-inbox text-gray-400 text-xl"></i>
                         </div>
                         <p class="text-sm text-gray-500">No hay movimientos todavía</p>
-                        <p class="text-xs text-gray-400 mt-1">
-                            Cuando el encargado te cargue saldo o hagas un pedido, aparecerán aquí.
-                        </p>
+                        <p class="text-xs text-gray-400 mt-1">Cuando el encargado te cargue saldo o hagas un pedido, aparecerán aquí.</p>
                     </div>
 
-                    <!-- Paginación -->
                     <div v-if="movimientos?.links?.length > 3" class="px-4 py-3 border-t border-gray-100 flex justify-center">
                         <div class="flex gap-1 flex-wrap">
                             <Link
@@ -351,6 +453,113 @@ const subtotalPedido = (mov) => {
                                 preserve-state
                             />
                         </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- MODAL RECARGA QR -->
+        <div v-if="mostrarModalRecarga" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-3" @click.self="cerrarModalRecarga">
+            <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+
+                <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+                    <h3 class="font-bold text-gray-800 flex items-center gap-2">
+                        <i class="fas fa-qrcode text-primary-600"></i> Recargar con QR
+                    </h3>
+                    <button @click="cerrarModalRecarga" class="text-gray-400 hover:text-gray-600">
+                        <i class="fas fa-times"></i>
+                    </button>
+                </div>
+
+                <div v-if="!recargaActiva" class="p-5">
+                    <label class="block text-sm font-medium text-gray-700 mb-2">Monto a recargar (Bs.)</label>
+                    <input
+                        v-model="montoRecarga"
+                        type="number"
+                        min="1"
+                        max="11810"
+                        step="0.01"
+                        placeholder="Ej: 100"
+                        class="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-lg font-semibold"
+                        @keyup.enter="generarQR"
+                    />
+                    <p class="text-[11px] text-gray-400 mt-1">Mínimo Bs. 1 — Máximo Bs. 11.810</p>
+
+                    <div class="grid grid-cols-4 gap-2 mt-3">
+                        <button
+                            v-for="m in montosRapidos"
+                            :key="m"
+                            @click="setMontoRapido(m)"
+                            class="py-2 text-xs font-semibold rounded-lg border transition"
+                            :class="Number(montoRecarga) === m ? 'bg-primary-600 text-white border-primary-600' : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'"
+                        >
+                            Bs. {{ m }}
+                        </button>
+                    </div>
+
+                    <div v-if="errorRecarga" class="mt-3 p-2.5 bg-red-50 text-red-700 text-xs rounded-lg">
+                        <i class="fas fa-exclamation-circle mr-1"></i> {{ errorRecarga }}
+                    </div>
+
+                    <button
+                        @click="generarQR"
+                        :disabled="generandoQR || !montoRecarga"
+                        class="w-full mt-4 py-3 bg-primary-600 hover:bg-primary-700 text-white font-bold rounded-lg transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                    >
+                        <i v-if="generandoQR" class="fas fa-spinner fa-spin"></i>
+                        <i v-else class="fas fa-qrcode"></i>
+                        {{ generandoQR ? 'Generando...' : 'Generar QR' }}
+                    </button>
+                </div>
+
+                <div v-else class="p-5 text-center">
+                    <div v-if="estadoRecarga === 'PENDIENTE'">
+                        <p class="text-sm text-gray-600 mb-1">Escanea este QR desde tu app bancaria</p>
+                        <p class="text-2xl font-bold text-primary-700 mb-3">Bs. {{ formatearPrecio(recargaActiva.Monto) }}</p>
+
+                        <div class="bg-white p-3 rounded-xl border-2 border-gray-200 inline-block">
+                            <img :src="'data:image/png;base64,' + recargaActiva.QrImage" alt="QR de recarga" class="w-56 h-56 object-contain" />
+                        </div>
+
+                        <div class="mt-4 flex items-center justify-center gap-2 text-sm">
+                            <i class="fas fa-clock text-amber-500"></i>
+                            <span class="font-mono font-bold" :class="segundosRestantes < 60 ? 'text-red-600' : 'text-gray-700'">
+                                {{ tiempoFormateado }}
+                            </span>
+                            <span class="text-gray-400 text-xs">restantes</span>
+                        </div>
+
+                        <p class="text-[11px] text-gray-400 mt-3">
+                            <i class="fas fa-info-circle mr-1"></i>
+                            El saldo se acreditará automáticamente al confirmar el pago.
+                        </p>
+
+                        <button @click="cancelarRecarga" class="mt-4 text-xs text-red-600 hover:text-red-700">
+                            <i class="fas fa-times-circle mr-1"></i> Cancelar recarga
+                        </button>
+                    </div>
+
+                    <div v-else-if="estadoRecarga === 'PAGADO'" class="py-6">
+                        <div class="w-20 h-20 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-4">
+                            <i class="fas fa-check-circle text-green-600 text-4xl"></i>
+                        </div>
+                        <h4 class="text-lg font-bold text-gray-800">¡Recarga exitosa!</h4>
+                        <p class="text-sm text-gray-500 mt-1">
+                            Se acreditaron Bs. {{ formatearPrecio(recargaActiva.Monto) }} a tu billetera.
+                        </p>
+                    </div>
+
+                    <div v-else class="py-6">
+                        <div class="w-20 h-20 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4">
+                            <i class="fas fa-clock text-gray-400 text-4xl"></i>
+                        </div>
+                        <h4 class="text-lg font-bold text-gray-800">
+                            {{ estadoRecarga === 'EXPIRADO' ? 'QR expirado' : 'Recarga cancelada' }}
+                        </h4>
+                        <p class="text-sm text-gray-500 mt-1">Genera un nuevo QR para intentarlo de nuevo.</p>
+                        <button @click="recargaActiva = null; estadoRecarga = 'PENDIENTE'" class="mt-4 px-4 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-lg text-sm">
+                            Intentar de nuevo
+                        </button>
                     </div>
                 </div>
             </div>

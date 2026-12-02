@@ -93,7 +93,6 @@ const limpiarFiltros = () => {
     aplicarFiltros()
 }
 
-// ✅ Botón Actualizar
 const actualizar = () => {
     actualizando.value = true
     router.reload({
@@ -232,7 +231,6 @@ const formatearFechaHora = (fecha) => {
     })
 }
 
-// ✅ Fecha simple (d/m/Y) para fecha real de envío
 const formatearFecha = (fecha) => {
     if (!fecha) return '-'
     const ymd = String(fecha).slice(0, 10)
@@ -241,13 +239,11 @@ const formatearFecha = (fecha) => {
     return `${d}/${m}/${y}`
 }
 
-// ✅ ¿El movimiento tiene envíos reales asociados?
 const tieneEnvio = (mov) => {
     const envios = mov?.pedido?.envios || []
     return envios.some(e => e?.fecha_envio?.Fecha)
 }
 
-// ✅ Fecha real del envío (el más reciente con fecha válida)
 const getFechaEnvio = (mov) => {
     const envios = mov?.pedido?.envios || []
     const envio = [...envios].reverse().find(e => e?.fecha_envio?.Fecha)
@@ -260,7 +256,6 @@ const formatearMonto = (monto) => {
     return signo + n.toLocaleString('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
-// ✅ Helper para montos sin signo (subtotal, envío, etc.)
 const formatearPrecio = (valor) => {
     const n = parseFloat(valor || 0)
     return n.toLocaleString('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -268,46 +263,76 @@ const formatearPrecio = (valor) => {
 
 const esPositivo = (monto) => parseFloat(monto) >= 0
 
-const getTipoBadge = (tipo) => {
+// 🔥 ¿Es recarga por QR?
+const esRecargaQR = (mov) => mov.Tipo === 'ABONO' && mov.OrigenPago === 'QR_BANCO'
+
+const getTipoBadge = (tipo, mov) => {
+    if (esRecargaQR(mov)) return 'bg-blue-100 text-blue-700'
     const badges = {
         'ABONO': 'bg-emerald-100 text-emerald-700',
         'CARGO': 'bg-red-100 text-red-700',
         'AJUSTE_POSITIVO': 'bg-blue-100 text-blue-700',
         'AJUSTE_NEGATIVO': 'bg-orange-100 text-orange-700',
         'ANULACION': 'bg-purple-100 text-purple-700',
+        'DEVOLUCION': 'bg-yellow-100 text-yellow-700',
+        'TRANSFERENCIA_OUT': 'bg-orange-100 text-orange-700',
+        'TRANSFERENCIA_IN': 'bg-emerald-100 text-emerald-700',
     }
     return badges[tipo] || 'bg-gray-100 text-gray-600'
 }
 
-const getTipoLabel = (tipo) => {
+const getTipoLabel = (tipo, mov) => {
+    if (esRecargaQR(mov)) return 'Recarga QR'
     const labels = {
         'ABONO': 'Abono',
         'CARGO': 'Pedido',
         'AJUSTE_POSITIVO': 'Ajuste (+)',
         'AJUSTE_NEGATIVO': 'Ajuste (−)',
         'ANULACION': 'Anulación',
+        'DEVOLUCION': 'Devolución',
+        'TRANSFERENCIA_OUT': 'Cobro envío',
+        'TRANSFERENCIA_IN': 'Transferencia',
     }
     return labels[tipo] || tipo
 }
 
-// ✅ ¿Mostrar desglose de envío? Solo para CARGO vinculados a un pedido
+const getTipoIcono = (tipo, mov) => {
+    if (esRecargaQR(mov)) return 'fa-qrcode'
+    const iconos = {
+        'ABONO': 'fa-arrow-down',
+        'CARGO': 'fa-arrow-up',
+        'AJUSTE_POSITIVO': 'fa-plus',
+        'AJUSTE_NEGATIVO': 'fa-minus',
+        'ANULACION': 'fa-undo',
+        'DEVOLUCION': 'fa-undo-alt',
+        'TRANSFERENCIA_OUT': 'fa-truck',
+        'TRANSFERENCIA_IN': 'fa-exchange-alt',
+    }
+    return iconos[tipo] || 'fa-circle'
+}
+
+const getIconoColor = (mov) => {
+    if (esRecargaQR(mov)) return '#2563eb'
+    return esPositivo(mov.Monto) ? '#059669' : '#dc2626'
+}
+
+const getIconoBg = (mov) => {
+    if (esRecargaQR(mov)) return 'bg-blue-100'
+    return esPositivo(mov.Monto) ? 'bg-emerald-100' : 'bg-red-100'
+}
+
 const tieneDesgloseEnvio = (mov) => {
     return mov.Tipo === 'CARGO' && mov.pedido != null
 }
 
-// ✅ ¿El pedido tuvo envío con costo?
 const pedidoConCostoEnvio = (mov) => {
-    return mov?.pedido
-        && Number(mov.pedido.EnvioGratis) === 0
-        && Number(mov.pedido.CostoEnvio) > 0
+    return mov?.pedido && Number(mov.pedido.EnvioGratis) === 0 && Number(mov.pedido.CostoEnvio) > 0
 }
 
-// ✅ ¿El pedido tuvo envío gratis?
 const pedidoConEnvioGratis = (mov) => {
     return mov?.pedido && Number(mov.pedido.EnvioGratis) === 1
 }
 
-// ✅ Subtotal real del pedido (total - envío)
 const subtotalPedido = (mov) => {
     if (!mov?.pedido) return 0
     const total = Number(mov.pedido.TotalGeneral) || 0
@@ -462,6 +487,8 @@ onUnmounted(() => {
                                 <option value="AJUSTE_POSITIVO">Ajustes (+)</option>
                                 <option value="AJUSTE_NEGATIVO">Ajustes (−)</option>
                                 <option value="ANULACION">Anulaciones</option>
+                                <option value="DEVOLUCION">Devoluciones</option>
+                                <option value="TRANSFERENCIA_OUT">Cobros envío</option>
                             </select>
 
                             <input type="date" v-model="filtroDesde" @change="aplicarFiltros"
@@ -478,21 +505,20 @@ onUnmounted(() => {
                             </button>
                         </div>
 
-                        <!-- ✅ Botones Actualizar + PDF -->
                         <div class="flex items-center gap-1.5">
-                            <button 
-                                @click="actualizar" 
+                            <button
+                                @click="actualizar"
                                 :disabled="actualizando"
-                                class="px-2.5 py-1 bg-primary-50 hover:bg-primary-100 text-primary-600 border border-primary-200 rounded-md text-[10px] font-medium transition flex items-center gap-1 shadow-sm disabled:opacity-60" 
+                                class="px-2.5 py-1 bg-primary-50 hover:bg-primary-100 text-primary-600 border border-primary-200 rounded-md text-[10px] font-medium transition flex items-center gap-1 shadow-sm disabled:opacity-60"
                                 title="Actualizar datos"
                             >
                                 <i class="fas fa-sync-alt text-[10px]" :class="{ 'fa-spin': actualizando }"></i>
                                 {{ actualizando ? 'Actualizando...' : 'Actualizar' }}
                             </button>
 
-                            <button 
-                                @click="exportarPdf" 
-                                class="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-md text-[10px] font-medium transition flex items-center gap-1 shadow-sm" 
+                            <button
+                                @click="exportarPdf"
+                                class="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-md text-[10px] font-medium transition flex items-center gap-1 shadow-sm"
                                 title="Exportar Estado de Cuenta a PDF"
                             >
                                 <i class="fas fa-file-pdf text-[10px]"></i>
@@ -512,11 +538,12 @@ onUnmounted(() => {
                                 <!-- Icono -->
                                 <div
                                     class="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0"
-                                    :class="esPositivo(mov.Monto) ? 'bg-emerald-100' : 'bg-red-100'"
+                                    :class="getIconoBg(mov)"
                                 >
                                     <i
-                                        :class="esPositivo(mov.Monto) ? 'fas fa-arrow-down text-emerald-600' : 'fas fa-arrow-up text-red-600'"
+                                        :class="['fas', getTipoIcono(mov.Tipo, mov)]"
                                         class="text-xs"
+                                        :style="{ color: getIconoColor(mov) }"
                                     ></i>
                                 </div>
 
@@ -524,9 +551,12 @@ onUnmounted(() => {
                                     <div class="flex items-center gap-1.5 flex-wrap">
                                         <span
                                             class="px-1.5 py-0.5 text-[9px] rounded-full font-medium"
-                                            :class="getTipoBadge(mov.Tipo)"
+                                            :class="getTipoBadge(mov.Tipo, mov)"
                                         >
-                                            {{ getTipoLabel(mov.Tipo) }}
+                                            {{ getTipoLabel(mov.Tipo, mov) }}
+                                        </span>
+                                        <span v-if="esRecargaQR(mov)" class="text-[9px] text-blue-600 font-mono">
+                                            {{ mov.ReferenciaPago }}
                                         </span>
                                         <span class="text-[9px] text-gray-400">
                                             {{ formatearFechaHora(mov.FechaMovimiento) }}
@@ -534,7 +564,6 @@ onUnmounted(() => {
                                     </div>
                                     <p class="text-[11px] text-gray-600 mt-0.5 truncate">{{ mov.Glosa }}</p>
 
-                                    <!-- 🔥 DESGLOSE DE ENVÍO (solo CARGO con pedido) -->
                                     <div v-if="tieneDesgloseEnvio(mov)" class="mt-1 flex flex-wrap gap-1.5 text-[9px]">
                                         <span class="px-1.5 py-0.5 bg-gray-100 text-gray-700 rounded">
                                             <i class="fas fa-box text-[8px] mr-0.5"></i>
@@ -552,7 +581,6 @@ onUnmounted(() => {
                                         </span>
                                     </div>
 
-                                    <!-- ✅ FECHAS: F. envío solo si tiene envíos reales -->
                                     <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-0.5 text-[9px] text-gray-400">
                                         <span v-if="tieneEnvio(mov)">
                                             <i class="fas fa-truck mr-1 text-[8px]"></i>

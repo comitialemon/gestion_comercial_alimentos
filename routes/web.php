@@ -1372,6 +1372,22 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
                         ->name('operacion.pedidos.clientes-mayoristas.mi-billetera.api.saldo');
                 });
                 // ============================================================
+                // RECARGA QR DE BILLETERA (operador - solo su propia billetera)
+                // ============================================================
+                Route::prefix('mi-billetera/recarga-qr')->group(function () {
+                    Route::post('/generar', [\App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\BilleteraCliente\BilleteraRecargaQRController::class, 'generarQR'])
+                        ->name('operacion.pedidos.clientes-mayoristas.mi-billetera.recarga-qr.generar');
+
+                    Route::get('/{id}/estado', [\App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\BilleteraCliente\BilleteraRecargaQRController::class, 'verificarEstado'])
+                        ->name('operacion.pedidos.clientes-mayoristas.mi-billetera.recarga-qr.estado');
+
+                    Route::post('/{id}/cancelar', [\App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\BilleteraCliente\BilleteraRecargaQRController::class, 'cancelar'])
+                        ->name('operacion.pedidos.clientes-mayoristas.mi-billetera.recarga-qr.cancelar');
+
+                    Route::get('/historial', [\App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\BilleteraCliente\BilleteraRecargaQRController::class, 'historial'])
+                        ->name('operacion.pedidos.clientes-mayoristas.mi-billetera.recarga-qr.historial');
+                });
+                // ============================================================
                 // CONTENEDORES
                 // ============================================================
                 Route::prefix('contenedores')->group(function () {

@@ -10,6 +10,8 @@ use App\Models\Operacion\Pedidos\ClientesMayoristas\PedidoClientePago;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use App\Models\Operacion\Pedidos\ClientesMayoristas\BilleteraCliente\BilleteraRecargaQR;
+use Illuminate\Support\Facades\Cache;
 
 class BancoGanaderoWebhookController extends Controller
 {
@@ -97,16 +99,13 @@ class BancoGanaderoWebhookController extends Controller
             'body' => $request->all(),
         ]);
 
-        // 1. VALIDAR TOKEN
+        // 1. VALIDAR TOKEN (igual que antes)
         $authHeader = $request->header('Authorization');
         $tokenRecibido = str_replace('Bearer ', '', $authHeader ?? '');
 
         if (empty($tokenRecibido)) {
             Log::warning('❌ Webhook Payments - Token requerido');
-            return response()->json([
-                'result' => 'COD001',
-                'message' => 'Token requerido',
-            ], 401);
+            return response()->json(['result' => 'COD001', 'message' => 'Token requerido'], 401);
         }
 
         $credencial = BancoCredencial::where('CodigoBanco', 'BGAN')
@@ -119,13 +118,8 @@ class BancoGanaderoWebhookController extends Controller
             });
 
         if (!$credencial) {
-            Log::warning('❌ Webhook Payments - Token inválido', [
-                'token_preview' => substr($tokenRecibido, 0, 20) . '...',
-            ]);
-            return response()->json([
-                'result' => 'COD001',
-                'message' => 'Token inválido',
-            ], 401);
+            Log::warning('❌ Webhook Payments - Token inválido');
+            return response()->json(['result' => 'COD001', 'message' => 'Token inválido'], 401);
         }
 
         // 2. VALIDAR DATOS
@@ -138,16 +132,14 @@ class BancoGanaderoWebhookController extends Controller
         $qrId = $request->input('qrId');
         $transactionId = $request->input('transactionId');
 
-        // 3. BUSCAR PAGO
+        // 3. BUSCAR PAGO: pedidos → ventas → recargas QR
         $pago = PedidoClientePago::where('QrId', $qrId)->first()
-            ?? BancoPagoQR::where('QrId', $qrId)->first();
+            ?? BancoPagoQR::where('QrId', $qrId)->first()
+            ?? BilleteraRecargaQR::where('QrId', $qrId)->first();
 
         if (!$pago) {
             Log::warning('⚠️ Webhook Payments - QR no encontrado', ['qrId' => $qrId]);
-            return response()->json([
-                'result' => 'COD000',
-                'message' => 'QR no encontrado',
-            ]);
+            return response()->json(['result' => 'COD000', 'message' => 'QR no encontrado']);
         }
 
         // 4. PROCESAR PAGO (IDEMPOTENTE)
@@ -157,12 +149,38 @@ class BancoGanaderoWebhookController extends Controller
             if ($pago->Estado === 'PAGADO') {
                 DB::rollBack();
                 Log::info('ℹ️ Webhook Payments - Pago ya registrado', ['qrId' => $qrId]);
-                return response()->json([
-                    'result' => 'COD000',
-                    'message' => 'Pago ya registrado',
-                ]);
+                return response()->json(['result' => 'COD000', 'message' => 'Pago ya registrado']);
             }
 
+            // 🔥 NUEVO: si es recarga de billetera, delegar al modelo (idempotente + lock)
+            if ($pago instanceof BilleteraRecargaQR) {
+                $datosPago = array_merge(
+                    $request->all(),
+                    ['webhook_received_at' => now()->toIso8601String()]
+                );
+
+                $pago->update(['MontoPagado' => $pago->Monto]);
+                $acreditado = $pago->acreditarEnBilletera($datosPago);
+
+                DB::commit();
+
+                if ($acreditado) {
+                    Cache::forget("billetera_operador_{$pago->IdOperador}_{$pago->IdCliente}_{$pago->IdSucursal}");
+                    Log::info('✅ Webhook Payments - Recarga QR acreditada', [
+                        'qrId' => $qrId,
+                        'IdRecarga' => $pago->IdRecargasQRBilleteras,
+                        'Monto' => $pago->MontoPagado,
+                    ]);
+                } else {
+                    Log::info('ℹ️ Webhook Payments - Recarga ya estaba pagada', ['qrId' => $qrId]);
+                }
+
+                return response()->json(['result' => 'COD000', 'message' => 'Pago registrado correctamente']);
+            }
+
+            // ============================================================
+            // Flujo existente: pedidos y ventas (sin cambios)
+            // ============================================================
             $pago->update([
                 'Estado' => 'PAGADO',
                 'StatusQrCodeBanco' => 2,
@@ -175,12 +193,10 @@ class BancoGanaderoWebhookController extends Controller
                 'FechaUltimaActualizacion' => now(),
             ]);
 
-            // 5. SI ES PEDIDO → ASIGNAR NÚMERO
             if ($pago instanceof PedidoClientePago) {
                 $pedido = PedidoCliente::find($pago->IdPedidoCliente);
 
                 if ($pedido && $pedido->EstadoPedido === 'Esperando Pago') {
-                    // 🔥 Usar el servicio de secuencias
                     $numeroFormateado = $this->numeroPedidoService->obtenerSiguiente(
                         $pedido->IdCliente,
                         $pedido->IdSucursal
@@ -209,10 +225,7 @@ class BancoGanaderoWebhookController extends Controller
                 'IdCredencial' => $credencial->IdCredencial,
             ]);
 
-            return response()->json([
-                'result' => 'COD000',
-                'message' => 'Pago registrado correctamente',
-            ]);
+            return response()->json(['result' => 'COD000', 'message' => 'Pago registrado correctamente']);
 
         } catch (\Exception $e) {
             DB::rollBack();
@@ -221,10 +234,7 @@ class BancoGanaderoWebhookController extends Controller
                 'error' => $e->getMessage(),
                 'trace' => $e->getTraceAsString(),
             ]);
-            return response()->json([
-                'result' => 'COD003',
-                'message' => 'Error al procesar',
-            ], 500);
+            return response()->json(['result' => 'COD003', 'message' => 'Error al procesar'], 500);
         }
     }
 }
