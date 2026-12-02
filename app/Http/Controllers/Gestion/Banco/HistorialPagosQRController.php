@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Gestion\Banco\BancoPagoQR;
 use App\Models\Gestion\Banco\BancoCredencial;
 use App\Models\Operacion\Pedidos\ClientesMayoristas\PedidoClientePago;
+use App\Models\Operacion\Pedidos\ClientesMayoristas\BilleteraCliente\BilleteraRecargaQR;
 use App\Services\Gestion\Banco\BancoFactory;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -15,16 +16,10 @@ use Illuminate\Pagination\LengthAwarePaginator;
 
 class HistorialPagosQRController extends Controller
 {
-    /**
-     * Historial LOCAL + BANCO (con huérfanos detectados)
-     */
     public function index(Request $request)
     {
         $idCliente = session('cliente_id');
 
-        // ============================================================
-        // FILTROS
-        // ============================================================
         $fechaDesde = $request->input('fecha_desde', Carbon::now()->subDays(7)->format('Y-m-d'));
         $fechaHasta = $request->input('fecha_hasta', Carbon::now()->format('Y-m-d'));
         $estado = $request->input('estado');
@@ -33,9 +28,7 @@ class HistorialPagosQRController extends Controller
         $origen = $request->input('origen', 'TODOS');
         $incluirBanco = $request->input('incluir_banco', '1') === '1';
 
-        // ============================================================
-        // QUERY VENTAS (BancoPagoQR)
-        // ============================================================
+        // QUERY VENTAS
         $qrsVentas = collect();
         if (in_array($origen, ['TODOS', 'VENTA'])) {
             $queryVentas = BancoPagoQR::where('IdCliente', $idCliente)
@@ -58,9 +51,7 @@ class HistorialPagosQRController extends Controller
             $qrsVentas = $queryVentas->get()->map(fn($qr) => $this->formatearQR($qr, 'VENTA'));
         }
 
-        // ============================================================
-        // QUERY PEDIDOS (PedidoClientePago)
-        // ============================================================
+        // QUERY PEDIDOS
         $qrsPedidos = collect();
         if (in_array($origen, ['TODOS', 'PEDIDO'])) {
             $queryPedidos = PedidoClientePago::where('IdCliente', $idCliente)
@@ -83,9 +74,30 @@ class HistorialPagosQRController extends Controller
             $qrsPedidos = $queryPedidos->get()->map(fn($qr) => $this->formatearQR($qr, 'PEDIDO'));
         }
 
-        // ============================================================
-        // 🔥 HUÉRFANOS: Pagos del banco que NO están en BD local
-        // ============================================================
+        // QUERY BILLETERA
+        $qrsBilletera = collect();
+        if (in_array($origen, ['TODOS', 'BILLETERA'])) {
+            $queryBilletera = BilleteraRecargaQR::where('IdCliente', $idCliente)
+                ->with(['credencial' => function ($q) {
+                    $q->select('IdCredencial', 'Alias', 'CodigoBanco', 'Ambiente');
+                }]);
+
+            if ($fechaDesde) $queryBilletera->whereDate('FechaCreacion', '>=', $fechaDesde);
+            if ($fechaHasta) $queryBilletera->whereDate('FechaCreacion', '<=', $fechaHasta);
+            if ($estado) $queryBilletera->where('Estado', $estado);
+            if ($idCredencial) $queryBilletera->where('IdCredencial', $idCredencial);
+            if ($buscar) {
+                $queryBilletera->where(function ($q) use ($buscar) {
+                    $q->where('QrId', 'LIKE', "%{$buscar}%")
+                      ->orWhere('TransactionId', 'LIKE', "%{$buscar}%")
+                      ->orWhere('Descripcion', 'LIKE', "%{$buscar}%");
+                });
+            }
+
+            $qrsBilletera = $queryBilletera->get()->map(fn($qr) => $this->formatearBilletera($qr));
+        }
+
+        // HUÉRFANOS
         $huerfanos = collect();
         if ($incluirBanco && in_array($origen, ['TODOS', 'BANCO'])) {
             try {
@@ -95,18 +107,15 @@ class HistorialPagosQRController extends Controller
             }
         }
 
-        // ============================================================
         // UNIFICAR Y ORDENAR
-        // ============================================================
         $todos = $qrsVentas
             ->concat($qrsPedidos)
+            ->concat($qrsBilletera)
             ->concat($huerfanos)
             ->sortByDesc('FechaCreacion')
             ->values();
 
-        // ============================================================
         // PAGINACIÓN MANUAL
-        // ============================================================
         $perPage = 50;
         $page = (int) $request->input('page', 1);
         $total = $todos->count();
@@ -120,9 +129,7 @@ class HistorialPagosQRController extends Controller
             ['path' => $request->url(), 'query' => $request->query()]
         );
 
-        // ============================================================
         // ESTADÍSTICAS
-        // ============================================================
         $stats = [
             'total' => $total,
             'activos' => $todos->where('Estado', 'ACTIVO')->count(),
@@ -133,9 +140,7 @@ class HistorialPagosQRController extends Controller
             'huerfanos' => $huerfanos->count(),
         ];
 
-        // ============================================================
-        // CREDENCIALES DISPONIBLES
-        // ============================================================
+        // CREDENCIALES
         $credenciales = BancoCredencial::porCliente($idCliente)
             ->orderBy('CodigoBanco')
             ->get()
@@ -170,14 +175,12 @@ class HistorialPagosQRController extends Controller
                 ['valor' => 'TODOS', 'nombre' => 'Todos'],
                 ['valor' => 'VENTA', 'nombre' => 'Ventas'],
                 ['valor' => 'PEDIDO', 'nombre' => 'Pedidos'],
+                ['valor' => 'BILLETERA', 'nombre' => 'Recargas billetera'],
                 ['valor' => 'BANCO', 'nombre' => 'Solo huérfanos ⚠️'],
             ],
         ]);
     }
 
-    /**
-     * Detecta pagos del banco que NO están en tu BD local
-     */
     private function detectarHuerfanos(int $idCliente, string $fechaDesde, ?int $idCredencial = null): \Illuminate\Support\Collection
     {
         $huerfanos = collect();
@@ -196,12 +199,11 @@ class HistorialPagosQRController extends Controller
                     $qrId = $pagoBanco['qrId'] ?? null;
                     if (!$qrId) continue;
 
-                    // Verificar si existe en alguna de las dos tablas
                     $existeVenta = BancoPagoQR::where('QrId', $qrId)->exists();
                     $existePedido = PedidoClientePago::where('QrId', $qrId)->exists();
+                    $existeBilletera = BilleteraRecargaQR::where('QrId', $qrId)->exists();
 
-                    if (!$existeVenta && !$existePedido) {
-                        // Es huérfano
+                    if (!$existeVenta && !$existePedido && !$existeBilletera) {
                         $huerfanos->push([
                             'IdPagosQr' => 'BANCO-' . $qrId,
                             'Origen' => 'BANCO',
@@ -237,9 +239,6 @@ class HistorialPagosQRController extends Controller
         return $huerfanos;
     }
 
-    /**
-     * Formatear un QR para el frontend
-     */
     private function formatearQR($qr, string $origen): array
     {
         return [
@@ -266,9 +265,32 @@ class HistorialPagosQRController extends Controller
         ];
     }
 
-    /**
-     * Consultar el historial DEL BANCO (en vivo)
-     */
+    private function formatearBilletera($qr): array
+    {
+        return [
+            'IdPagosQr' => 'BILL-' . ($qr->IdRecargasQRBilleteras ?? ''),
+            'Origen' => 'BILLETERA',
+            'QrId' => $qr->QrId,
+            'TransactionId' => $qr->TransactionId,
+            'Monto' => (float) $qr->Monto,
+            'MontoPagado' => $qr->MontoPagado ? (float) $qr->MontoPagado : null,
+            'Moneda' => $qr->Moneda,
+            'Descripcion' => $qr->Descripcion,
+            'Estado' => $qr->Estado,
+            'FechaCreacion' => $qr->FechaCreacion?->format('Y-m-d H:i:s'),
+            'FechaPago' => $qr->FechaPago?->format('Y-m-d H:i:s'),
+            'FechaAnulacion' => $qr->FechaAnulacion?->format('Y-m-d H:i:s'),
+            'Credencial' => $qr->credencial ? [
+                'IdCredencial' => $qr->credencial->IdCredencial,
+                'Alias' => $qr->credencial->Alias ?? $qr->credencial->CodigoBanco,
+                'CodigoBanco' => $qr->credencial->CodigoBanco,
+                'Ambiente' => $qr->credencial->Ambiente,
+            ] : null,
+            'DatosPago' => $qr->DatosGeneracion,
+            'EsHuerfano' => false,
+        ];
+    }
+
     public function consultarBanco(Request $request)
     {
         $request->validate([
@@ -306,9 +328,6 @@ class HistorialPagosQRController extends Controller
         }
     }
 
-    /**
-     * Conciliar: comparar historial local vs banco
-     */
     public function conciliar(Request $request)
     {
         $request->validate([
@@ -335,6 +354,12 @@ class HistorialPagosQRController extends Controller
                 ->get()
                 ->keyBy('QrId');
 
+            $qrsBilletera = BilleteraRecargaQR::where('IdCliente', $idCliente)
+                ->where('IdCredencial', $credencial->IdCredencial)
+                ->whereDate('FechaCreacion', $request->fecha)
+                ->get()
+                ->keyBy('QrId');
+
             $conciliados = 0;
             $noEncontradosLocal = 0;
             $noMarcadosPagados = 0;
@@ -344,7 +369,9 @@ class HistorialPagosQRController extends Controller
                 $qrId = $pagoBanco['qrId'] ?? null;
                 if (!$qrId) continue;
 
-                $pagoLocal = $qrsVentas->get($qrId) ?? $qrsPedidos->get($qrId);
+                $pagoLocal = $qrsVentas->get($qrId)
+                    ?? $qrsPedidos->get($qrId)
+                    ?? $qrsBilletera->get($qrId);
 
                 if (!$pagoLocal) {
                     $noEncontradosLocal++;

@@ -18,17 +18,11 @@ const props = defineProps({
 
 const toast = inject('toast')
 
-// ============================================================
-// DETECTAR DISPOSITIVO
-// ============================================================
 const isMobile = ref(false)
 const handleResize = () => {
     isMobile.value = window.innerWidth < 768
 }
 
-// ============================================================
-// TABS
-// ============================================================
 const tabActual = ref(props.tabActivo || 'historial')
 
 const cambiarTab = (tab) => {
@@ -49,9 +43,6 @@ const tabs = [
     { id: 'conciliacion', nombre: 'Conciliación', icono: 'fa-sync' },
 ]
 
-// ============================================================
-// FILTROS
-// ============================================================
 const fechaDesde = ref(props.filtros.fecha_desde || '')
 const fechaHasta = ref(props.filtros.fecha_hasta || '')
 const estado = ref(props.filtros.estado || '')
@@ -59,29 +50,17 @@ const buscar = ref(props.filtros.buscar || '')
 const idCredencial = ref(props.filtros.id_credencial || '')
 const origen = ref(props.filtros.origen || 'TODOS')
 
-// ============================================================
-// DETALLE
-// ============================================================
 const mostrarDetalle = ref(false)
 const qrSeleccionado = ref(null)
 
-// ============================================================
-// TAB BANCO
-// ============================================================
 const fechaBanco = ref(new Date().toISOString().split('T')[0])
 const credencialBanco = ref(props.credenciales[0]?.IdCredencial || null)
 const pagosBanco = ref([])
 const consultandoBanco = ref(false)
 
-// ============================================================
-// TAB CONCILIACIÓN
-// ============================================================
 const conciliando = ref(false)
 const resultadoConciliacion = ref(null)
 
-// ============================================================
-// FILTROS
-// ============================================================
 const aplicarFiltros = () => {
     router.get('/historial-pagos-qr', {
         fecha_desde: fechaDesde.value || undefined,
@@ -112,9 +91,6 @@ const filtrarHuerfanos = () => {
     aplicarFiltros()
 }
 
-// ============================================================
-// DETALLE
-// ============================================================
 const verDetalle = (qr) => {
     qrSeleccionado.value = qr
     mostrarDetalle.value = true
@@ -125,9 +101,6 @@ const cerrarDetalle = () => {
     qrSeleccionado.value = null
 }
 
-// ============================================================
-// CONSULTAR BANCO
-// ============================================================
 const consultarBanco = async () => {
     if (!fechaBanco.value || !credencialBanco.value) {
         toast?.warning('Faltan datos', 'Selecciona fecha y credencial')
@@ -159,9 +132,6 @@ const consultarBanco = async () => {
     }
 }
 
-// ============================================================
-// CONCILIAR
-// ============================================================
 const conciliar = async (fecha, idCredencial) => {
     const fechaUsar = fecha || fechaBanco.value
     const credencialUsar = idCredencial || credencialBanco.value
@@ -192,9 +162,6 @@ const conciliar = async (fecha, idCredencial) => {
     }
 }
 
-// ============================================================
-// FORMATEO
-// ============================================================
 const formatearMonto = (valor) => {
     if (valor === null || valor === undefined) return '—'
     return Number(valor).toFixed(2)
@@ -211,9 +178,6 @@ const formatearFecha = (fecha) => {
     })
 }
 
-// ============================================================
-// COLORES
-// ============================================================
 const colorEstado = (estado) => {
     return {
         'ACTIVO': 'bg-blue-100 text-blue-700 border-blue-300',
@@ -238,6 +202,7 @@ const colorOrigen = (origen) => {
     return {
         'VENTA': 'bg-primary-100 text-primary-700',
         'PEDIDO': 'bg-purple-100 text-purple-700',
+        'BILLETERA': 'bg-sky-100 text-sky-700',
         'BANCO': 'bg-amber-100 text-amber-700 border border-amber-300',
     }[origen] || 'bg-gray-100 text-gray-600'
 }
@@ -246,6 +211,7 @@ const iconoOrigen = (origen) => {
     return {
         'VENTA': 'fa-shopping-cart',
         'PEDIDO': 'fa-box',
+        'BILLETERA': 'fa-wallet',
         'BANCO': 'fa-university',
     }[origen] || 'fa-circle'
 }
@@ -256,9 +222,6 @@ const colorAmbiente = (ambiente) => {
         : 'bg-amber-100 text-amber-700'
 }
 
-// ============================================================
-// CICLO DE VIDA
-// ============================================================
 onMounted(() => {
     handleResize()
     window.addEventListener('resize', handleResize)
@@ -274,9 +237,6 @@ onUnmounted(() => {
         <div class="py-4 px-4 sm:py-5 sm:px-6 lg:py-6 lg:px-8">
             <div class="max-w-7xl mx-auto">
 
-                <!-- ============================================ -->
-                <!-- HEADER -->
-                <!-- ============================================ -->
                 <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
                     <div class="flex items-center gap-3">
                         <div class="w-9 h-9 bg-primary-100 rounded-xl flex items-center justify-center">
@@ -289,9 +249,6 @@ onUnmounted(() => {
                     </div>
                 </div>
 
-                <!-- ============================================ -->
-                <!-- ESTADÍSTICAS -->
-                <!-- ============================================ -->
                 <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 mb-4">
                     <div class="bg-white rounded-xl shadow-sm p-2.5 border border-gray-200 flex items-center gap-2">
                         <div class="w-8 h-8 rounded-lg bg-primary-100 text-primary-600 flex items-center justify-center flex-shrink-0">
@@ -354,9 +311,6 @@ onUnmounted(() => {
                     </div>
                 </div>
 
-                <!-- ============================================ -->
-                <!-- ALERTA HUÉRFANOS -->
-                <!-- ============================================ -->
                 <div v-if="stats.huerfanos > 0" class="bg-amber-50 border-l-4 border-amber-500 rounded-xl p-2.5 mb-4">
                     <div class="flex items-start gap-2.5">
                         <div class="w-8 h-8 rounded-full bg-amber-100 flex items-center justify-center flex-shrink-0">
@@ -380,9 +334,6 @@ onUnmounted(() => {
                     </div>
                 </div>
 
-                <!-- ============================================ -->
-                <!-- TABS -->
-                <!-- ============================================ -->
                 <div class="bg-white rounded-xl shadow-sm p-1 mb-4 flex gap-1 border border-gray-200">
                     <button
                         v-for="tab in tabs"
@@ -412,12 +363,8 @@ onUnmounted(() => {
                     </button>
                 </div>
 
-                <!-- ============================================ -->
-                <!-- TAB: HISTORIAL -->
-                <!-- ============================================ -->
                 <div v-show="tabActual === 'historial'">
 
-                    <!-- Filtros -->
                     <div class="bg-white rounded-xl shadow-sm p-3 mb-4">
                         <div class="flex flex-wrap items-end gap-2">
                             <div>
@@ -463,14 +410,12 @@ onUnmounted(() => {
                         </div>
                     </div>
 
-                    <!-- Lista -->
                     <div class="bg-white rounded-xl shadow-sm overflow-hidden border border-gray-200">
                         <div v-if="qrs.data.length === 0" class="text-center py-12">
                             <i class="fas fa-inbox text-3xl text-gray-300 mb-2 block"></i>
                             <p class="text-gray-500 text-sm">No hay QRs con los filtros seleccionados</p>
                         </div>
 
-                        <!-- Vista móvil -->
                         <div v-else-if="isMobile" class="p-2 space-y-2">
                             <div
                                 v-for="qr in qrs.data"
@@ -509,7 +454,6 @@ onUnmounted(() => {
                             </div>
                         </div>
 
-                        <!-- Vista desktop -->
                         <div v-else class="overflow-x-auto" style="max-height: 70vh; overflow-y: auto;">
                             <table class="min-w-full divide-y divide-gray-200">
                                 <thead class="bg-primary-50 sticky top-0 z-10">
@@ -570,7 +514,6 @@ onUnmounted(() => {
                             </table>
                         </div>
 
-                        <!-- Paginación -->
                         <div v-if="qrs.links && qrs.links.length > 3" class="px-3 py-2 border-t border-gray-200 bg-gray-50">
                             <div class="flex flex-col sm:flex-row justify-between items-center gap-2">
                                 <div class="text-[10px] text-gray-500">
@@ -596,9 +539,6 @@ onUnmounted(() => {
                     </div>
                 </div>
 
-                <!-- ============================================ -->
-                <!-- TAB: BANCO -->
-                <!-- ============================================ -->
                 <div v-show="tabActual === 'banco'">
                     <div class="bg-white rounded-xl shadow-sm p-3 mb-4">
                         <div class="flex items-center gap-2.5 mb-3">
@@ -637,7 +577,6 @@ onUnmounted(() => {
                         </div>
                     </div>
 
-                    <!-- Resultado -->
                     <div class="bg-white rounded-xl shadow-sm overflow-hidden border border-gray-200">
                         <div v-if="pagosBanco.length === 0" class="text-center py-10">
                             <i class="fas fa-inbox text-3xl text-gray-300 mb-2 block"></i>
@@ -668,12 +607,8 @@ onUnmounted(() => {
                     </div>
                 </div>
 
-                <!-- ============================================ -->
-                <!-- TAB: CONCILIACIÓN -->
-                <!-- ============================================ -->
                 <div v-show="tabActual === 'conciliacion'">
                     
-                    <!-- Configurar -->
                     <div class="bg-white rounded-xl shadow-sm p-3 mb-4">
                         <div class="flex items-center gap-2.5 mb-3">
                             <div class="w-8 h-8 bg-emerald-100 rounded-lg flex items-center justify-center flex-shrink-0">
@@ -685,7 +620,6 @@ onUnmounted(() => {
                             </div>
                         </div>
 
-                        <!-- Paso 1: Configurar -->
                         <div class="bg-primary-50 border border-primary-200 rounded-lg p-2.5 mb-3">
                             <div class="flex items-center gap-2 mb-2">
                                 <span class="w-5 h-5 rounded-full bg-primary-600 text-white text-[10px] font-bold flex items-center justify-center flex-shrink-0">1</span>
@@ -716,7 +650,6 @@ onUnmounted(() => {
                             </div>
                         </div>
 
-                        <!-- Paso 2: Resultado - REDISEÑADO COMPACTO -->
                         <div v-if="resultadoConciliacion" class="bg-emerald-50 border border-emerald-200 rounded-lg p-2.5 mb-3">
                             <div class="flex items-center gap-2 mb-2.5">
                                 <span class="w-5 h-5 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center flex-shrink-0">2</span>
@@ -724,9 +657,7 @@ onUnmounted(() => {
                                 <i class="fas fa-check-circle text-emerald-600 ml-auto text-xs"></i>
                             </div>
 
-                            <!-- Resumen en formato fila compacta -->
                             <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 mb-2.5">
-                                <!-- Banco -->
                                 <div class="bg-white rounded-lg p-2 border border-gray-200 flex items-center gap-2">
                                     <div class="w-7 h-7 rounded-full bg-gray-100 text-gray-600 flex items-center justify-center flex-shrink-0">
                                         <i class="fas fa-university text-[10px]"></i>
@@ -737,7 +668,6 @@ onUnmounted(() => {
                                     </div>
                                 </div>
 
-                                <!-- Coinciden -->
                                 <div class="bg-white rounded-lg p-2 border border-emerald-300 flex items-center gap-2">
                                     <div class="w-7 h-7 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center flex-shrink-0">
                                         <i class="fas fa-check-circle text-[10px]"></i>
@@ -748,7 +678,6 @@ onUnmounted(() => {
                                     </div>
                                 </div>
 
-                                <!-- Marcados -->
                                 <div class="bg-white rounded-lg p-2 border border-blue-300 flex items-center gap-2">
                                     <div class="w-7 h-7 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center flex-shrink-0">
                                         <i class="fas fa-sync text-[10px]"></i>
@@ -759,7 +688,6 @@ onUnmounted(() => {
                                     </div>
                                 </div>
 
-                                <!-- Huérfanos -->
                                 <div class="bg-white rounded-lg p-2 border border-amber-300 flex items-center gap-2">
                                     <div class="w-7 h-7 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center flex-shrink-0">
                                         <i class="fas fa-exclamation-triangle text-[10px]"></i>
@@ -784,7 +712,6 @@ onUnmounted(() => {
                             </div>
                         </div>
 
-                        <!-- Estado inicial -->
                         <div v-else class="bg-gray-50 border-2 border-dashed border-gray-300 rounded-lg p-6 text-center">
                             <div class="w-12 h-12 rounded-full bg-gray-100 flex items-center justify-center mx-auto mb-2">
                                 <i class="fas fa-info-circle text-gray-400 text-lg"></i>
@@ -794,7 +721,6 @@ onUnmounted(() => {
                         </div>
                     </div>
 
-                    <!-- Paso 3: Detalle -->
                     <div v-if="resultadoConciliacion && resultadoConciliacion.diferencias.length > 0" class="bg-white rounded-xl shadow-sm p-3">
                         <div class="flex items-center gap-2 mb-2.5">
                             <span class="w-5 h-5 rounded-full bg-amber-600 text-white text-[10px] font-bold flex items-center justify-center flex-shrink-0">3</span>
@@ -849,7 +775,6 @@ onUnmounted(() => {
             </div>
         </div>
 
-        <!-- MODAL DE DETALLE -->
         <Teleport to="body">
             <div
                 v-if="mostrarDetalle && qrSeleccionado"
@@ -893,6 +818,18 @@ onUnmounted(() => {
                             <div class="bg-gray-50 rounded-lg p-2.5 border border-gray-200">
                                 <p class="text-[9px] text-gray-400 uppercase font-semibold mb-1">Monto</p>
                                 <p class="text-base font-bold text-gray-800">Bs. {{ formatearMonto(qrSeleccionado.Monto) }}</p>
+                            </div>
+                        </div>
+
+                        <div v-if="qrSeleccionado.Origen === 'BILLETERA'" class="bg-sky-50 rounded-lg p-2.5 border border-sky-200">
+                            <div class="flex items-center gap-2">
+                                <div class="w-8 h-8 rounded-lg bg-sky-100 text-sky-600 flex items-center justify-center flex-shrink-0">
+                                    <i class="fas fa-wallet text-xs"></i>
+                                </div>
+                                <div class="min-w-0 flex-1">
+                                    <p class="text-[9px] text-sky-700 uppercase font-semibold">Recarga de billetera</p>
+                                    <p class="text-[10px] text-gray-600 mt-0.5">Recarga acreditada a la billetera del operador</p>
+                                </div>
                             </div>
                         </div>
 
