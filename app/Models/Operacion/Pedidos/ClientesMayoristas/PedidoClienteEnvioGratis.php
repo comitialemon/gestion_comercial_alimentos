@@ -15,6 +15,7 @@ class PedidoClienteEnvioGratis extends Model
         'IdCliente',
         'IdSucursal',
         'IdIdentificador',
+        'IdSucursalEntrega', // ✅ NUEVO
         'DiaSemana',
         'ActivoInactivo',
         'IdOperadorInserta',
@@ -24,16 +25,13 @@ class PedidoClienteEnvioGratis extends Model
     ];
 
     protected $casts = [
-        'DiaSemana'       => 'integer',
-        'ActivoInactivo'  => 'integer',
+        'DiaSemana'         => 'integer',
+        'ActivoInactivo'    => 'integer',
+        'IdSucursalEntrega' => 'integer',
     ];
 
     // ==================== HELPERS ====================
 
-    /**
-     * Devuelve el nombre del día a partir del número ISO-8601.
-     * 1=Lunes ... 7=Domingo.
-     */
     public static function dias(): array
     {
         return [
@@ -48,14 +46,14 @@ class PedidoClienteEnvioGratis extends Model
     }
 
     /**
-     * Devuelve los días gratis activos de un cliente.
-     * Retorna array de enteros: [1, 3, 5]
+     * Devuelve los días gratis activos de un cliente en una sucursal de entrega específica.
      */
-    public static function diasGratisDe(int $clienteId, int $sucursalId, int $identificadorId): array
+    public static function diasGratisDe(int $clienteId, int $sucursalId, int $identificadorId, int $idSucursalEntrega): array
     {
         return self::where('IdCliente', $clienteId)
             ->where('IdSucursal', $sucursalId)
             ->where('IdIdentificador', $identificadorId)
+            ->where('IdSucursalEntrega', $idSucursalEntrega)
             ->where('ActivoInactivo', 0)
             ->orderBy('DiaSemana')
             ->pluck('DiaSemana')
@@ -64,31 +62,52 @@ class PedidoClienteEnvioGratis extends Model
     }
 
     /**
-     * ¿Un cliente tiene envío gratis un día de la semana específico?
+     * ¿Un cliente tiene envío gratis un día de la semana específico en esa sucursal de entrega?
      */
-    public static function esDiaGratis(int $clienteId, int $sucursalId, int $identificadorId, int $diaSemana): bool
+    public static function esDiaGratis(int $clienteId, int $sucursalId, int $identificadorId, int $idSucursalEntrega, int $diaSemana): bool
     {
         return self::where('IdCliente', $clienteId)
             ->where('IdSucursal', $sucursalId)
             ->where('IdIdentificador', $identificadorId)
+            ->where('IdSucursalEntrega', $idSucursalEntrega)
             ->where('DiaSemana', $diaSemana)
             ->where('ActivoInactivo', 0)
             ->exists();
     }
 
     /**
-     * ¿Una fecha (Carbon o string) cae en día gratis para el cliente?
-     * Se usa al momento de despachar para decidir si se cobra o no.
+     * ¿Una fecha cae en día gratis para el cliente en esa sucursal de entrega?
      */
-    public static function esFechaGratis(int $clienteId, int $sucursalId, int $identificadorId, $fecha): bool
+    public static function esFechaGratis(int $clienteId, int $sucursalId, int $identificadorId, int $idSucursalEntrega, $fecha): bool
     {
         if (!$fecha) return false;
         try {
             $carbon = \Carbon\Carbon::parse($fecha);
-            $diaSemana = (int) $carbon->format('N'); // 1=Lunes ... 7=Domingo
-            return self::esDiaGratis($clienteId, $sucursalId, $identificadorId, $diaSemana);
+            $diaSemana = (int) $carbon->format('N');
+            return self::esDiaGratis($clienteId, $sucursalId, $identificadorId, $idSucursalEntrega, $diaSemana);
         } catch (\Exception $e) {
             return false;
         }
+    }
+
+    /**
+     * Devuelve un mapa [IdSucursalEntrega => [DiasGratis]] para un cliente.
+     */
+    public static function mapaDiasPorIdentificadorYSucursales(int $clienteId, int $sucursalId, int $identificadorId, array $idsSucursalesEntrega): array
+    {
+        if (empty($idsSucursalesEntrega)) return [];
+
+        $items = self::where('IdCliente', $clienteId)
+            ->where('IdSucursal', $sucursalId)
+            ->where('IdIdentificador', $identificadorId)
+            ->whereIn('IdSucursalEntrega', $idsSucursalesEntrega)
+            ->where('ActivoInactivo', 0)
+            ->get();
+
+        $resultado = [];
+        foreach ($items as $item) {
+            $resultado[$item->IdSucursalEntrega][] = (int) $item->DiaSemana;
+        }
+        return $resultado;
     }
 }

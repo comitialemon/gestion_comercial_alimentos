@@ -134,6 +134,7 @@ use App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\GrupoClienteContro
 use App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\ContenedorGrupoClienteController;
 use App\Http\Controllers\Operacion\Pedidos\Reportes\GrupoClienteReporteController;
 use App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\SubClienteOperadorController;
+use App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\SucursalEntregaController;
 use App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\MinimoGlobalController;
 use App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\ProductoMinimoController;
 use App\Http\Controllers\Gestion\Banco\BancoCredencialController;
@@ -1526,7 +1527,26 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
                     Route::delete('/{id}', [SubClienteOperadorController::class, 'destroy'])
                         ->name('operacion.pedidos.clientes-mayoristas.subclientes.destroy');
                 });
-                
+                // ============================================================
+                // SUCURSALES DE ENTREGA
+                // ============================================================
+                Route::prefix('sucursales-entrega')->group(function () {
+                    // ESTA VA PRIMERO:
+                    Route::get('/operadores', [SucursalEntregaController::class, 'getOperadores'])
+                        ->name('operacion.pedidos.clientes-mayoristas.sucursales-entrega.operadores');
+
+                    Route::get('/', [SucursalEntregaController::class, 'index'])
+                        ->name('operacion.pedidos.clientes-mayoristas.sucursales-entrega.index');
+
+                    Route::post('/', [SucursalEntregaController::class, 'store'])
+                        ->name('operacion.pedidos.clientes-mayoristas.sucursales-entrega.store');
+
+                    Route::put('/{id}', [SucursalEntregaController::class, 'update'])
+                        ->name('operacion.pedidos.clientes-mayoristas.sucursales-entrega.update');
+
+                    Route::patch('/{id}/toggle', [SucursalEntregaController::class, 'toggleActivo'])
+                        ->name('operacion.pedidos.clientes-mayoristas.sucursales-entrega.toggle');
+                });
                 // ============================================================
                 // PEDIDOS CLIENTES
                 // ============================================================

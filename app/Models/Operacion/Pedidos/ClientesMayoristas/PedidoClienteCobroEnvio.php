@@ -15,6 +15,7 @@ class PedidoClienteCobroEnvio extends Model
         'IdCliente',
         'IdSucursal',
         'IdIdentificador',
+        'IdSucursalEntrega', // ✅ NUEVO
         'PrecioCobro',
         'ActivoInactivo',
         'IdOperadorInserta',
@@ -24,8 +25,9 @@ class PedidoClienteCobroEnvio extends Model
     ];
 
     protected $casts = [
-        'PrecioCobro'    => 'decimal:2',
-        'ActivoInactivo' => 'integer',
+        'PrecioCobro'       => 'decimal:2',
+        'ActivoInactivo'    => 'integer',
+        'IdSucursalEntrega' => 'integer',
     ];
 
     // ==================== SCOPES ====================
@@ -47,14 +49,14 @@ class PedidoClienteCobroEnvio extends Model
     // ==================== HELPERS ====================
 
     /**
-     * Devuelve el monto de cobro configurado para un cliente final.
-     * Si no existe o está inactivo, devuelve 0.0 (gratis).
+     * Devuelve el monto de cobro configurado para un cliente final en una sucursal de entrega específica.
      */
-    public static function montoDe(int $clienteId, int $sucursalId, int $identificadorId): float
+    public static function montoDe(int $clienteId, int $sucursalId, int $identificadorId, int $idSucursalEntrega): float
     {
         $config = self::where('IdCliente', $clienteId)
             ->where('IdSucursal', $sucursalId)
             ->where('IdIdentificador', $identificadorId)
+            ->where('IdSucursalEntrega', $idSucursalEntrega)
             ->where('ActivoInactivo', 0)
             ->orderByDesc('IdCobroEnvio')
             ->first();
@@ -63,29 +65,29 @@ class PedidoClienteCobroEnvio extends Model
     }
 
     /**
-     * ¿El cliente tiene configurado un monto de cobro > 0?
+     * ¿El cliente tiene configurado un monto de cobro > 0 en esa sucursal de entrega?
      */
-    public static function tieneCobroConfigurado(int $clienteId, int $sucursalId, int $identificadorId): bool
+    public static function tieneCobroConfigurado(int $clienteId, int $sucursalId, int $identificadorId, int $idSucursalEntrega): bool
     {
-        return self::montoDe($clienteId, $sucursalId, $identificadorId) > 0;
+        return self::montoDe($clienteId, $sucursalId, $identificadorId, $idSucursalEntrega) > 0;
     }
 
     /**
-     * Devuelve un mapa [IdIdentificador => PrecioCobro] para varios clientes.
-     * Útil para listados masivos.
+     * Devuelve un mapa [IdSucursalEntrega => PrecioCobro] para un cliente.
      */
-    public static function mapaPorIdentificadores(int $clienteId, int $sucursalId, array $idsIdentificadores): array
+    public static function mapaPorIdentificadorYSucursales(int $clienteId, int $sucursalId, int $identificadorId, array $idsSucursalesEntrega): array
     {
-        if (empty($idsIdentificadores)) return [];
+        if (empty($idsSucursalesEntrega)) return [];
 
         return self::where('IdCliente', $clienteId)
             ->where('IdSucursal', $sucursalId)
-            ->whereIn('IdIdentificador', $idsIdentificadores)
+            ->where('IdIdentificador', $identificadorId)
+            ->whereIn('IdSucursalEntrega', $idsSucursalesEntrega)
             ->where('ActivoInactivo', 0)
             ->orderByDesc('IdCobroEnvio')
             ->get()
             ->mapWithKeys(function ($item) {
-                return [$item->IdIdentificador => (float) $item->PrecioCobro];
+                return [$item->IdSucursalEntrega => (float) $item->PrecioCobro];
             })
             ->toArray();
     }

@@ -1412,7 +1412,7 @@ class PedidoClienteController extends Controller
                     'Codigo' => $contenedor ? $contenedor->Codigo : '-',
                     'Orden' => intval($orden),
                     'CapacidadTotal' => $contenedor ? $contenedor->CapacidadTotal : 0,
-                    'EsProductoUnico' => $contenedor ? (bool)$contenedor->EsProductoUnico : false, // 🔥 AGREGADO
+                    'EsProductoUnico' => $contenedor ? (bool)$contenedor->EsProductoUnico : false,
                     'IdSubClienteOperador' => $primerItem->IdSubClienteOperador,
                     'SubClienteNombre' => $subClienteNombre,
                     'productos' => $items->map(function($item) {
@@ -1512,29 +1512,61 @@ class PedidoClienteController extends Controller
                         : null,
                 ];
             }
-            
-            // Info de envío
+
+            // ============================================================
+            // ✅ Info de envío + ciudad + tipo entrega + sucursales
+            // ============================================================
+            $esCiudad = $this->operadorEsCiudad();
+            $tipoEntregaActual = $pedido->TipoEntrega ?: 'envio';
+
+            if (!$esCiudad) {
+                $tipoEntregaActual = 'envio';
+            }
+
             $costoEnvioActual = 0.0;
             $esGratisActual   = null;
             $fechaEntregaActual = $pedido->FechaEntrega;
+            
+            // NUEVO: Obtener las sucursales del operador para el selector
+            $sucursalesEntregaOp = [];
+            if ($esCiudad && $idIdentificador) {
+                $sucursalesEntregaOp = \App\Models\Operacion\Pedidos\ClientesMayoristas\SucursalEntrega::porContexto()
+                    ->where('IdOperador', $operadorId)
+                    ->activas()
+                    ->get()
+                    ->map(function($s) use ($clienteId, $sucursalId, $idIdentificador) {
+                        return [
+                            'IdSucursalEntrega' => $s->IdSucursalEntrega,
+                            'Nombre'            => $s->Nombre,
+                            'Direccion'         => $s->Direccion,
+                            'Precio'            => PedidoClienteCobroEnvio::montoDe($clienteId, $sucursalId, $idIdentificador, $s->IdSucursalEntrega),
+                            'DiasGratis'        => PedidoClienteEnvioGratis::diasGratisDe($clienteId, $sucursalId, $idIdentificador, $s->IdSucursalEntrega),
+                        ];
+                    });
+            }
 
-            if ($idIdentificador) {
-                if ($fechaEntregaActual) {
-                    $esGratisActual = PedidoClienteEnvioGratis::esFechaGratis(
-                        $clienteId, $sucursalId, (int) $idIdentificador, $fechaEntregaActual
-                    );
-                    if (!$esGratisActual) {
+            $idSucursalEntregaActual = $pedido->IdSucursalEntrega;
+
+            if ($esCiudad && $tipoEntregaActual !== 'recojo_fabrica' && $idIdentificador) {
+                $sucursalSeleccionada = $idSucursalEntregaActual ?: ($sucursalesEntregaOp[0]['IdSucursalEntrega'] ?? null);
+                
+                if ($sucursalSeleccionada) {
+                    if ($fechaEntregaActual) {
+                        $esGratisActual = PedidoClienteEnvioGratis::esFechaGratis(
+                            $clienteId, $sucursalId, (int) $idIdentificador, $sucursalSeleccionada, $fechaEntregaActual
+                        );
+                        if (!$esGratisActual) {
+                            $costoEnvioActual = PedidoClienteCobroEnvio::montoDe(
+                                $clienteId, $sucursalId, (int) $idIdentificador, $sucursalSeleccionada
+                            );
+                        }
+                    } else {
                         $costoEnvioActual = PedidoClienteCobroEnvio::montoDe(
-                            $clienteId, $sucursalId, (int) $idIdentificador
+                            $clienteId, $sucursalId, (int) $idIdentificador, $sucursalSeleccionada
                         );
                     }
-                } else {
-                    $costoEnvioActual = PedidoClienteCobroEnvio::montoDe(
-                        $clienteId, $sucursalId, (int) $idIdentificador
-                    );
                 }
             }
-            
 
             return Inertia::render('Operacion/ClientesMayoristas/PedidosClientes/Review', [
                 'pedido' => $pedido,
@@ -1558,12 +1590,17 @@ class PedidoClienteController extends Controller
                 'pagoPendiente' => $pagoPendiente,
                 'tieneBilleteraActiva' => $tieneBilleteraActiva,
                 'billeteraInfo' => $billeteraInfo,
+                'esCiudad' => $esCiudad,
+                'sucursalesEntrega' => $sucursalesEntregaOp, // 🔥 NUEVO: Enviamos el listado
                 'envioInfo' => [
-                    'fecha_entrega'      => $fechaEntregaActual,
-                    'es_gratis'          => $esGratisActual,
-                    'costo_envio_actual' => (float) $costoEnvioActual,
-                    'subtotal'           => (float) $totalGeneral,
-                    'total_con_envio'    => round((float) $totalGeneral + (float) $costoEnvioActual, 2),
+                    'fecha_entrega'         => $fechaEntregaActual,
+                    'tipo_entrega'          => $tipoEntregaActual,
+                    'es_ciudad'             => $esCiudad,
+                    'es_gratis'             => $esGratisActual,
+                    'id_sucursal_entrega'   => $idSucursalEntregaActual, // 🔥 NUEVO
+                    'costo_envio_actual'    => (float) $costoEnvioActual,
+                    'subtotal'              => (float) $totalGeneral,
+                    'total_con_envio'       => round((float) $totalGeneral + (float) $costoEnvioActual, 2),
                 ],
             ]);
 
@@ -1636,7 +1673,6 @@ class PedidoClienteController extends Controller
 
         $conexion = DB::connection('mysql_gestion_comercial_alimentos');
 
-        // 🔥 PASO 0: Validar IdempotencyKey
         $idempotencyKey = $request->input('IdempotencyKey');
 
         if (!$idempotencyKey || !preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $idempotencyKey)) {
@@ -1658,11 +1694,6 @@ class PedidoClienteController extends Controller
             ->first();
 
         if ($operacionExistente) {
-            Log::info('🔄 Idempotencia: operación ya procesada', [
-                'IdempotencyKey' => $idempotencyKey,
-                'OperationType' => $operationType,
-            ]);
-
             return response()->json(
                 json_decode($operacionExistente->ResponsePayload, true)
             );
@@ -1707,7 +1738,6 @@ class PedidoClienteController extends Controller
                     ], 422);
                 }
 
-                // 🔥 Validar límite de pedidos pendientes (dentro del lock)
                 $grupoParaLimite = $this->getGrupoDelOperador();
                 if ($grupoParaLimite) {
                     $limite = $this->obtenerLimitePendientesDelGrupo($grupoParaLimite);
@@ -1771,34 +1801,62 @@ class PedidoClienteController extends Controller
                 }
 
                 // ============================================================
-                // ✅ NUEVO: Calcular costo de envío según FechaEntrega
+                // ✅ NUEVO: TipoEntrega + costo envío + Sucursal Entrega
                 // ============================================================
                 $fechaEntrega    = $request->input('FechaEntrega');
                 $idIdentificador = $this->getIdIdentificadorOperador();
+                $esCiudad        = $this->operadorEsCiudad();
+                $idSucursalEntrega = $request->input('IdSucursalEntrega') ? (int) $request->input('IdSucursalEntrega') : null;
+                $tipoEntrega = $request->input('TipoEntrega', 'envio');
+                if (!in_array($tipoEntrega, ['envio', 'recojo_fabrica'])) {
+                    $tipoEntrega = 'envio';
+                }
 
-                $esGratis = false;
+                if (!$esCiudad) {
+                    $tipoEntrega = 'envio';
+                    $idSucursalEntrega = null;
+                }
+
+                $esGratis   = false;
                 $costoEnvio = 0.0;
 
-                if ($idIdentificador && $fechaEntrega) {
-                    $esGratis = PedidoClienteEnvioGratis::esFechaGratis(
-                        $clienteId,
-                        $sucursalId,
-                        (int) $idIdentificador,
-                        $fechaEntrega
-                    );
+                // Solo calcular envío si es ciudad Y NO es recojo
+                if ($esCiudad && $tipoEntrega !== 'recojo_fabrica' && $idIdentificador) {
+                    if (!$idSucursalEntrega) {
+                        $conexion->rollBack();
+                        return response()->json([
+                            'success' => false,
+                            'message' => 'Debes seleccionar una sucursal de entrega.'
+                        ], 422);
+                    }
 
-                    if (!$esGratis) {
+                    if ($fechaEntrega) {
+                        $esGratis = PedidoClienteEnvioGratis::esFechaGratis(
+                            $clienteId,
+                            $sucursalId,
+                            (int) $idIdentificador,
+                            (int) $idSucursalEntrega,
+                            $fechaEntrega
+                        );
+
+                        if (!$esGratis) {
+                            $costoEnvio = PedidoClienteCobroEnvio::montoDe(
+                                $clienteId,
+                                $sucursalId,
+                                (int) $idIdentificador,
+                                (int) $idSucursalEntrega
+                            );
+                        }
+                    } else {
                         $costoEnvio = PedidoClienteCobroEnvio::montoDe(
                             $clienteId,
                             $sucursalId,
-                            (int) $idIdentificador
+                            (int) $idIdentificador,
+                            (int) $idSucursalEntrega
                         );
                     }
                 }
 
-                // ============================================================
-                // ✅ Total del pedido + envío
-                // ============================================================
                 $subtotalPedido = (float) $pedido->TotalGeneral;
                 $totalGeneral   = round($subtotalPedido + $costoEnvio, 2);
 
@@ -1811,12 +1869,14 @@ class PedidoClienteController extends Controller
                 }
 
                 $pedido->update([
-                    'FechaEntrega'   => $fechaEntrega,
-                    'Observaciones'  => $request->input('Observaciones'),
-                    'TipoPrecio'     => $request->input('TipoPrecio', $pedido->TipoPrecio),
-                    'CostoEnvio'     => (float) $costoEnvio,
-                    'EnvioGratis'    => $esGratis ? 1 : 0,
-                    'TotalGeneral'   => $totalGeneral,
+                    'FechaEntrega'      => $fechaEntrega,
+                    'Observaciones'     => $request->input('Observaciones'),
+                    'TipoPrecio'        => $request->input('TipoPrecio', $pedido->TipoPrecio),
+                    'TipoEntrega'       => $tipoEntrega,
+                    'IdSucursalEntrega' => $idSucursalEntrega, // 🔥 NUEVO
+                    'CostoEnvio'        => (float) $costoEnvio,
+                    'EnvioGratis'       => $esGratis ? 1 : 0,
+                    'TotalGeneral'      => $totalGeneral,
                 ]);
 
                 // 🔥 Flujo con billetera
@@ -1877,6 +1937,7 @@ class PedidoClienteController extends Controller
                         'subtotal_pedido' => $subtotalPedido,
                         'costo_envio' => (float) $costoEnvio,
                         'envio_gratis' => $esGratis,
+                        'tipo_entrega' => $tipoEntrega,
                     ];
 
                     $conexion->table('pedidos_clientes_operaciones_idempotentes')->insert([
@@ -1889,17 +1950,7 @@ class PedidoClienteController extends Controller
                     ]);
 
                     $conexion->commit();
-
                     $this->invalidarCacheBilletera($operadorId);
-
-                    Log::info('✅ Pedido finalizado con billetera', [
-                        'IdPedidoCliente' => $pedido->IdPedidoCliente,
-                        'NumeroPedido' => $numeroFormateado,
-                        'IdempotencyKey' => $idempotencyKey,
-                        'Subtotal' => $subtotalPedido,
-                        'CostoEnvio' => $costoEnvio,
-                        'EnvioGratis' => $esGratis,
-                    ]);
 
                     return response()->json($responseData);
                 }
@@ -1972,7 +2023,7 @@ class PedidoClienteController extends Controller
 
                 $qr = $service->generarQR(
                     $transactionId,
-                    (float) $totalGeneral,        // ✅ antes: $pedido->TotalGeneral
+                    (float) $totalGeneral,
                     $glosa,
                     'BOB',
                     null,
@@ -1992,7 +2043,7 @@ class PedidoClienteController extends Controller
                     'BranchCode' => $credencial->BranchCode,
                     'CodigoBanco' => $credencial->CodigoBanco,
                     'Moneda' => 'BOB',
-                    'Monto' => $totalGeneral,     // ✅ antes: $pedido->TotalGeneral
+                    'Monto' => $totalGeneral,
                     'Descripcion' => $glosa,
                     'FechaVencimiento' => date('Y-m-d'),
                     'Estado' => 'PENDIENTE',
@@ -2014,7 +2065,7 @@ class PedidoClienteController extends Controller
                         'IdPagoPedido' => $pago->IdPagoPedido,
                         'QrId' => $qr->qrId,
                         'QrImage' => $qr->qrImage,
-                        'Monto' => (float) $totalGeneral,   // ✅ antes: $pedido->TotalGeneral
+                        'Monto' => (float) $totalGeneral,
                         'Descripcion' => $glosa,
                         'ExpiraEnSegundos' => 900,
                         'CodigoBanco' => $credencial->CodigoBanco,
@@ -2023,6 +2074,7 @@ class PedidoClienteController extends Controller
                     'subtotal_pedido' => $subtotalPedido,
                     'costo_envio' => (float) $costoEnvio,
                     'envio_gratis' => $esGratis,
+                    'tipo_entrega' => $tipoEntrega,
                 ];
 
                 $conexion->table('pedidos_clientes_operaciones_idempotentes')->insert([
@@ -2036,15 +2088,6 @@ class PedidoClienteController extends Controller
 
                 $conexion->commit();
 
-                Log::info('✅ QR generado para pedido', [
-                    'IdPedidoCliente' => $pedido->IdPedidoCliente,
-                    'QrId' => $qr->qrId,
-                    'IdempotencyKey' => $idempotencyKey,
-                    'Subtotal' => $subtotalPedido,
-                    'CostoEnvio' => $costoEnvio,
-                    'EnvioGratis' => $esGratis,
-                ]);
-
                 return response()->json($responseData);
 
             } catch (\Exception $e) {
@@ -2056,7 +2099,6 @@ class PedidoClienteController extends Controller
             Log::error('Error al finalizar pedido', [
                 'IdPedidoCliente' => $idPedido,
                 'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString(),
             ]);
 
             return response()->json([
@@ -2583,6 +2625,19 @@ class PedidoClienteController extends Controller
                 }
             }
 
+            // 🔥 NUEVO: Obtener el nombre de la sucursal de entrega si aplica
+            $nombreSucursalEntrega = null;
+            if ($pedido->IdSucursalEntrega) {
+                $sucursalEntrega = DB::connection('mysql_gestion_comercial_alimentos')
+                    ->table('pedidos_clientes_sucursales_entrega')
+                    ->where('IdSucursalEntrega', $pedido->IdSucursalEntrega)
+                    ->first(['Nombre']);
+                
+                if ($sucursalEntrega) {
+                    $nombreSucursalEntrega = $sucursalEntrega->Nombre;
+                }
+            }
+
             // ============================================================
             // ✅ SEPARAR REJILLAS (producto único) DE CONTENEDORES NORMALES
             // ============================================================
@@ -2734,6 +2789,9 @@ class PedidoClienteController extends Controller
                 return $item->Cantidad * $item->Precio;
             });
 
+            // 🔥 NUEVO: Sumar el envío al total general del PDF
+            $totalConEnvio = $totalGeneral + (float)$pedido->CostoEnvio;
+
             $pdf = new \TCPDF('P', 'mm', 'LETTER', true, 'UTF-8', false);
             $pdf->setPrintHeader(false);
             $pdf->setPrintFooter(false);
@@ -2841,12 +2899,11 @@ class PedidoClienteController extends Controller
             $pdf->SetFont('helvetica', 'B', 8);
             $pdf->SetXY($colDer_label, $yInfoDer);
             $pdf->Cell(30, $altoFila, 'Documento:', 0, 0, 'L');
-            $pdf->SetFont('helvetica', 'B', 8); // ✅ Fuente en Negrita
+            $pdf->SetFont('helvetica', 'B', 8); 
             $pdf->SetXY($colDer_valor, $yInfoDer);
-            $pdf->Cell(58, $altoFila, $tipoPrecioLabel, 0, 0, 'L'); // ✅ Muestra CF o SF
+            $pdf->Cell(58, $altoFila, $tipoPrecioLabel, 0, 0, 'L'); 
             $yInfoDer += $altoFila;
 
-            // ✅ DESTINO AHORA SUBE DE POSICIÓN
             if (!empty($destino)) {
                 $pdf->SetFont('helvetica', 'B', 8);
                 $pdf->SetXY($colDer_label, $yInfoDer);
@@ -2857,7 +2914,6 @@ class PedidoClienteController extends Controller
                 $yInfoDer += $altoFila;
             }
 
-            // ✅ TIPO (CIUDAD/PROVINCIA) QUEDA AL FINAL
             if (!empty($tipoUbicacion)) {
                 $pdf->SetFont('helvetica', 'B', 8);
                 $pdf->SetXY($colDer_label, $yInfoDer);
@@ -2865,6 +2921,27 @@ class PedidoClienteController extends Controller
                 $pdf->SetFont('helvetica', '', 8);
                 $pdf->SetXY($colDer_valor, $yInfoDer);
                 $pdf->Cell(58, $altoFila, $tipoUbicacion, 0, 0, 'L');
+                $yInfoDer += $altoFila;
+            }
+
+            // 🔥 NUEVO: TIPO DE ENTREGA
+            $tipoEntregaTexto = ($pedido->TipoEntrega === 'recojo_fabrica') ? 'RECOJO EN FÁBRICA' : 'ENVÍO';
+            $pdf->SetFont('helvetica', 'B', 8);
+            $pdf->SetXY($colDer_label, $yInfoDer);
+            $pdf->Cell(30, $altoFila, 'Entrega:', 0, 0, 'L');
+            $pdf->SetFont('helvetica', 'B', 8); 
+            $pdf->SetXY($colDer_valor, $yInfoDer);
+            $pdf->Cell(58, $altoFila, $tipoEntregaTexto, 0, 0, 'L'); 
+            $yInfoDer += $altoFila;
+
+            // 🔥 NUEVO: SUCURSAL DE ENTREGA (solo si hay)
+            if ($pedido->TipoEntrega === 'envio' && $nombreSucursalEntrega) {
+                $pdf->SetFont('helvetica', 'B', 8);
+                $pdf->SetXY($colDer_label, $yInfoDer);
+                $pdf->Cell(30, $altoFila, 'Suc. Entrega:', 0, 0, 'L');
+                $pdf->SetFont('helvetica', '', 8);
+                $pdf->SetXY($colDer_valor, $yInfoDer);
+                $pdf->Cell(58, $altoFila, $nombreSucursalEntrega, 0, 0, 'L');
                 $yInfoDer += $altoFila;
             }
 
@@ -3064,7 +3141,7 @@ class PedidoClienteController extends Controller
             $y += 5;
 
             // ============ TOTALES ============
-            if ((270 - $y) < 20) {
+            if ((270 - $y) < 30) {
                 $pdf->AddPage();
                 $y = 15;
             }
@@ -3081,12 +3158,31 @@ class PedidoClienteController extends Controller
             $pdf->Line(10, $y, 206, $y);
             $y += 4;
 
+            // 🔥 NUEVO: Desglose de envío
+            if ($pedido->TipoEntrega === 'envio' && (float)$pedido->CostoEnvio > 0) {
+                $pdf->SetFont('helvetica', 'B', 10);
+                $pdf->SetTextColor(100, 100, 100);
+                $pdf->SetXY(10, $y);
+                $pdf->Cell(136, 7, 'SUBTOTAL PRODUCTOS', 0, 0, 'R');
+                $pdf->SetXY(146, $y);
+                $pdf->Cell(60, 7, 'Bs. ' . number_format($totalGeneral, 2, ',', '.'), 0, 1, 'R');
+                $y += 6;
+
+                $pdf->SetFont('helvetica', 'B', 10);
+                $pdf->SetXY(10, $y);
+                $pdf->Cell(136, 7, 'COSTO DE ENVÍO (' . $nombreSucursalEntrega . ')', 0, 0, 'R');
+                $pdf->SetXY(146, $y);
+                $pdf->Cell(60, 7, 'Bs. ' . number_format($pedido->CostoEnvio, 2, ',', '.'), 0, 1, 'R');
+                $y += 8;
+            }
+
             $pdf->SetFont('helvetica', 'B', 12);
             $pdf->SetTextColor(20, 50, 110);
             $pdf->SetXY(10, $y);
             $pdf->Cell(136, 7, 'TOTAL GENERAL DEL PEDIDO', 0, 0, 'R');
             $pdf->SetXY(146, $y);
-            $pdf->Cell(60, 7, 'Bs. ' . number_format($totalGeneral, 2, ',', '.'), 0, 1, 'R');
+            // 🔥 Usamos el total que incluye el costo de envío
+            $pdf->Cell(60, 7, 'Bs. ' . number_format($totalConEnvio, 2, ',', '.'), 0, 1, 'R');
             $y += 10;
 
             // ============ RESUMEN POR TIPO ============
@@ -3570,72 +3666,92 @@ class PedidoClienteController extends Controller
             . "Para poder realizar un nuevo pedido, primero deben ser procesados en Cámara/Distribución.\n\n"
             . "Si necesitas generar más pedidos, comunícate con administración.";
     }
+    private function operadorEsCiudad(): bool
+    {
+        $clienteId  = session('cliente_id');
+        $operadorId = session('operador_id');
+
+        if (!$clienteId || !$operadorId) return false;
+
+        return DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('operacion_pedidos_operadores_clientes')
+            ->where('IdOperador', $operadorId)
+            ->where('IdCliente', $clienteId)
+            ->where('Ciudad', 1)
+            ->exists();
+    }
     // ============================================================
     // VERIFICAR SI UNA FECHA DE ENTREGA ES DÍA GRATIS O NO
     // ============================================================
     public function verificarFechaEnvio(Request $request)
     {
-        $request->validate([
-            'IdPedidoCliente' => 'required|exists:pedidos_clientes,IdPedidoCliente',
-            'FechaEntrega'    => 'required|date',
-        ]);
-
         $clienteId  = session('cliente_id');
         $sucursalId = session('cliente_sucursal_id');
-        $operadorId = session('operador_id');
+        $idIdentificador = $this->getIdIdentificadorOperador();
+        $esCiudad = $this->operadorEsCiudad();
 
-        try {
-            $pedido = PedidoCliente::where('IdCliente', $clienteId)
-                ->where('IdPedidoCliente', $request->IdPedidoCliente)
-                ->where('IdOperador', $operadorId)
-                ->first();
+        $fechaEntrega = $request->input('FechaEntrega');
+        $tipoEntrega = $request->input('TipoEntrega', 'envio');
+        
+        // 🔥 Casteamos a entero (si viene null o vacío, será 0)
+        $idSucursalEntrega = $request->input('IdSucursalEntrega') ? (int) $request->input('IdSucursalEntrega') : null;
 
-            if (!$pedido) {
-                return response()->json(['success' => false, 'message' => 'Pedido no encontrado.'], 404);
-            }
+        if (!$esCiudad || $tipoEntrega === 'recojo_fabrica') {
+            return response()->json([
+                'success' => true,
+                'es_gratis' => false,
+                'costo_envio' => 0,
+                'costo_envio_actual' => 0,
+                'subtotal' => 0,
+                'total_con_envio' => 0,
+            ]);
+        }
 
-            $idIdentificador = $this->getIdIdentificadorOperador();
-            if (!$idIdentificador) {
-                return response()->json(['success' => false, 'message' => 'No se encontró el cliente.'], 404);
-            }
+        // Si no hay sucursal elegida aún, no calculamos envío para evitar errores
+        if (!$idSucursalEntrega) {
+            return response()->json([
+                'success' => true,
+                'es_gratis' => false,
+                'costo_envio' => 0,
+                'costo_envio_actual' => 0,
+                'mensaje' => 'Seleccione una sucursal de entrega'
+            ]);
+        }
 
-            $esGratis = PedidoClienteEnvioGratis::esFechaGratis(
+        $carbon = \Carbon\Carbon::parse($fechaEntrega);
+        $diaSemana = (int) $carbon->format('N');
+        $diaNombre = PedidoClienteEnvioGratis::dias()[$diaSemana] ?? '';
+
+        // 🔥 AHORA PASAMOS EL ENTERO A LAS FUNCIONES
+        $esGratis = PedidoClienteEnvioGratis::esFechaGratis(
+            $clienteId,
+            $sucursalId,
+            (int) $idIdentificador,
+            $idSucursalEntrega,
+            $fechaEntrega
+        );
+
+        $costoEnvio = 0;
+        if (!$esGratis) {
+            $costoEnvio = PedidoClienteCobroEnvio::montoDe(
                 $clienteId,
                 $sucursalId,
                 (int) $idIdentificador,
-                $request->FechaEntrega
+                $idSucursalEntrega
             );
-
-            $costoEnvio = 0.0;
-            if (!$esGratis) {
-                $costoEnvio = PedidoClienteCobroEnvio::montoDe(
-                    $clienteId,
-                    $sucursalId,
-                    (int) $idIdentificador
-                );
-            }
-
-            $carbon = \Carbon\Carbon::parse($request->FechaEntrega);
-            $diaSemana = (int) $carbon->format('N');
-            $diasNombres = [1=>'Lunes',2=>'Martes',3=>'Miércoles',4=>'Jueves',5=>'Viernes',6=>'Sábado',7=>'Domingo'];
-
-            $subtotal = (float) $pedido->TotalGeneral;
-            $totalConEnvio = round($subtotal + $costoEnvio, 2);
-
-            return response()->json([
-                'success'         => true,
-                'es_gratis'       => $esGratis,
-                'costo_envio'     => round($costoEnvio, 2),
-                'subtotal'        => $subtotal,
-                'total_con_envio' => $totalConEnvio,
-                'dia_semana'      => $diaSemana,
-                'dia_nombre'      => $diasNombres[$diaSemana] ?? '-',
-                'fecha'           => $request->FechaEntrega,
-            ]);
-
-        } catch (\Exception $e) {
-            Log::error('Error en verificarFechaEnvio: ' . $e->getMessage());
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
         }
+
+        $pedido = PedidoCliente::find($request->input('IdPedidoCliente'));
+        $subtotal = $pedido ? (float) $pedido->TotalGeneral : 0;
+
+        return response()->json([
+            'success' => true,
+            'dia_nombre' => $diaNombre,
+            'es_gratis' => $esGratis,
+            'costo_envio' => $costoEnvio,
+            'costo_envio_actual' => $costoEnvio,
+            'subtotal' => $subtotal,
+            'total_con_envio' => round($subtotal + $costoEnvio, 2),
+        ]);
     }
 }

@@ -737,9 +737,7 @@ class InformePedidosClientesMayoristasController extends Controller
             $pdf->Cell(58, $altoFila, $pedido->EstadoPedido ?? 'Pendiente', 0, 0, 'L');
             $yInfoDer += $altoFila;
 
-            // ============================================================
-            // ✅ TIPO PRECIO (CF / SF EN NEGRILLA Y MAYÚSCULA) — IGUAL QUE generarPdf()
-            // ============================================================
+            // ✅ TIPO PRECIO (CF / SF EN NEGRILLA Y MAYÚSCULA)
             $tipoPrecioLabel = ($pedido->TipoPrecio === 'con_factura') ? 'CF' : 'SF';
 
             $pdf->SetFont('helvetica', 'B', 8);
@@ -794,6 +792,39 @@ class InformePedidosClientesMayoristasController extends Controller
                 $pdf->SetFont('helvetica', '', 8);
                 $pdf->SetXY($colDer_valor, $yInfoDer);
                 $pdf->Cell(58, $altoFila, $tipoUbicacion, 0, 0, 'L');
+                $yInfoDer += $altoFila;
+            }
+
+            // 🔥 NUEVO: TIPO DE ENTREGA
+            $tipoEntregaTexto = ($pedido->TipoEntrega === 'recojo_fabrica') ? 'RECOJO EN FÁBRICA' : 'ENVÍO';
+            $pdf->SetFont('helvetica', 'B', 8);
+            $pdf->SetXY($colDer_label, $yInfoDer);
+            $pdf->Cell(30, $altoFila, 'Entrega:', 0, 0, 'L');
+            $pdf->SetFont('helvetica', 'B', 8); 
+            $pdf->SetXY($colDer_valor, $yInfoDer);
+            $pdf->Cell(58, $altoFila, $tipoEntregaTexto, 0, 0, 'L'); 
+            $yInfoDer += $altoFila;
+
+            // 🔥 NUEVO: SUCURSAL DE ENTREGA
+            $nombreSucursalEntrega = null;
+            if ($pedido->IdSucursalEntrega) {
+                $sucursalEntrega = DB::connection('mysql_gestion_comercial_alimentos')
+                    ->table('pedidos_clientes_sucursales_entrega')
+                    ->where('IdSucursalEntrega', $pedido->IdSucursalEntrega)
+                    ->first(['Nombre']);
+                
+                if ($sucursalEntrega) {
+                    $nombreSucursalEntrega = $sucursalEntrega->Nombre;
+                }
+            }
+
+            if ($pedido->TipoEntrega === 'envio' && $nombreSucursalEntrega) {
+                $pdf->SetFont('helvetica', 'B', 8);
+                $pdf->SetXY($colDer_label, $yInfoDer);
+                $pdf->Cell(30, $altoFila, 'Suc. Entrega:', 0, 0, 'L');
+                $pdf->SetFont('helvetica', '', 8);
+                $pdf->SetXY($colDer_valor, $yInfoDer);
+                $pdf->Cell(58, $altoFila, $nombreSucursalEntrega, 0, 0, 'L');
                 $yInfoDer += $altoFila;
             }
 
@@ -1105,7 +1136,7 @@ class InformePedidosClientesMayoristasController extends Controller
             // ============================================================
             // TOTALES DEL PEDIDO
             // ============================================================
-            if ((270 - $y) < 20) {
+            if ((270 - $y) < 30) {
                 $pdf->AddPage();
                 $y = 15;
             }
@@ -1113,6 +1144,9 @@ class InformePedidosClientesMayoristasController extends Controller
             $totalUnidades    = $pedido->detalles->sum('Cantidad');
             $totalContenedores= $detallesAgrupados->count();
             $totalGeneral     = $pedido->detalles->sum(fn ($item) => $item->Cantidad * $item->Precio);
+            
+            // 🔥 NUEVO: Sumar el envío
+            $totalConEnvio    = $totalGeneral + (float)$pedido->CostoEnvio;
 
             $pdf->SetFont('helvetica', 'B', 8);
             $pdf->SetTextColor(0, 0, 0);
@@ -1126,12 +1160,31 @@ class InformePedidosClientesMayoristasController extends Controller
             $pdf->Line(10, $y, 206, $y);
             $y += 4;
 
+            // 🔥 NUEVO: Desglose de envío si aplica
+            if ($pedido->TipoEntrega === 'envio' && (float)$pedido->CostoEnvio > 0) {
+                $pdf->SetFont('helvetica', 'B', 10);
+                $pdf->SetTextColor(100, 100, 100);
+                $pdf->SetXY(10, $y);
+                $pdf->Cell(136, 7, 'SUBTOTAL PRODUCTOS', 0, 0, 'R');
+                $pdf->SetXY(146, $y);
+                $pdf->Cell(60, 7, 'Bs. ' . number_format($totalGeneral, 2, ',', '.'), 0, 1, 'R');
+                $y += 6;
+
+                $pdf->SetFont('helvetica', 'B', 10);
+                $pdf->SetXY(10, $y);
+                $pdf->Cell(136, 7, 'COSTO DE ENVÍO (' . $nombreSucursalEntrega . ')', 0, 0, 'R');
+                $pdf->SetXY(146, $y);
+                $pdf->Cell(60, 7, 'Bs. ' . number_format($pedido->CostoEnvio, 2, ',', '.'), 0, 1, 'R');
+                $y += 8;
+            }
+
             $pdf->SetFont('helvetica', 'B', 12);
             $pdf->SetTextColor(20, 50, 110);
             $pdf->SetXY(10, $y);
             $pdf->Cell(136, 7, 'TOTAL GENERAL DEL PEDIDO', 0, 0, 'R');
             $pdf->SetXY(146, $y);
-            $pdf->Cell(60, 7, 'Bs. ' . number_format($totalGeneral, 2, ',', '.'), 0, 1, 'R');
+            // 🔥 Usamos el total que incluye envío
+            $pdf->Cell(60, 7, 'Bs. ' . number_format($totalConEnvio, 2, ',', '.'), 0, 1, 'R');
             $y += 10;
 
             // ============================================================

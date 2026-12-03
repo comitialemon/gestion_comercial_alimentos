@@ -19,6 +19,7 @@ class PedidoCliente extends Model
         'IdCliente',
         'IdSucursal',
         'IdOperador',
+        'IdSucursalEntrega', // 🔥 AGREGADO AQUÍ
         'TipoPrecio',
         'NumeroPedido',
         'FechaPedido',
@@ -35,6 +36,7 @@ class PedidoCliente extends Model
         'FechaActualiza',
         'CostoEnvio',
         'EnvioGratis',
+        'TipoEntrega', 
     ];
 
     protected $casts = [
@@ -46,6 +48,8 @@ class PedidoCliente extends Model
         'ActivoInactivo' => 'integer',
         'CostoEnvio'  => 'decimal:2',
         'EnvioGratis' => 'integer',
+        'TipoEntrega' => 'string',
+        'IdSucursalEntrega' => 'integer', // 🔥 BUENA PRÁCTICA
     ];
 
     // ==================== CONSTANTES (NUEVO FLUJO LOGÍSTICO) ====================
