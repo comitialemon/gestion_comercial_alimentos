@@ -207,20 +207,26 @@ class BilleteraClienteController extends Controller
     public function cargarSaldo(Request $request, $id)
     {
         $request->validate([
-            'Monto' => 'required|numeric|min:0.01',
-            'OrigenPago' => 'required|in:EFECTIVO,TRANSFERENCIA',
+            'Monto'          => 'required|numeric|min:0.01',
+            'OrigenPago'     => 'required|in:EFECTIVO,TRANSFERENCIA',
             'ReferenciaPago' => 'nullable|string|max:100',
-            'Observaciones' => 'nullable|string|max:500',
+            'Observaciones'  => 'nullable|string|max:500',
         ]);
 
-        $clienteId = session('cliente_id');
+        $clienteId  = session('cliente_id');
         $operadorId = session('operador_id');
+        $conexion   = DB::connection('mysql_gestion_comercial_alimentos');
 
         $billetera = BilleteraOperador::where('IdCliente', $clienteId)->findOrFail($id);
 
         try {
-            $movimiento = $billetera->cargarSaldo(
-                (float) $request->Monto,
+            $conexion->beginTransaction();
+
+            $montoCargado = (float) $request->Monto;
+
+            // 1. Registrar la recarga (suma al saldo)
+            $movimientoRecarga = $billetera->cargarSaldo(
+                $montoCargado,
                 'Recarga de saldo - ' . $request->OrigenPago,
                 $request->OrigenPago,
                 $request->ReferenciaPago,
@@ -228,17 +234,33 @@ class BilleteraClienteController extends Controller
                 $operadorId
             );
 
-            // 🔥 Invalidar cache con contexto
+            // 2. Aplicar a deuda pendiente si existe
+            $aplicadoADeuda = $billetera->fresh()->aplicarPagoDeuda(
+                $montoCargado,
+                'Cobro automático de deuda pendiente por recarga',
+                $operadorId
+            );
+
+            $conexion->commit();
+
             Cache::forget("billetera_operador_{$billetera->IdOperador}_{$billetera->IdCliente}_{$billetera->IdSucursal}");
 
+            $fresh = $billetera->fresh();
+
             return response()->json([
-                'success' => true,
-                'message' => 'Saldo cargado correctamente.',
-                'movimiento' => $movimiento->fresh(),
-                'saldo_actual' => (float) $billetera->fresh()->SaldoActual,
+                'success'          => true,
+                'message'          => $aplicadoADeuda > 0
+                    ? 'Saldo cargado. Se aplicaron Bs. ' . number_format($aplicadoADeuda, 2) . ' a deuda pendiente.'
+                    : 'Saldo cargado correctamente.',
+                'monto_cargado'    => $montoCargado,
+                'aplicado_a_deuda' => $aplicadoADeuda,
+                'saldo_actual'     => (float) $fresh->SaldoActual,
+                'deuda_pendiente'  => (float) $fresh->DeudaPendiente,
+                'movimiento'       => $movimientoRecarga->fresh(),
             ]);
 
         } catch (\Exception $e) {
+            $conexion->rollBack();
             Log::error('Error al cargar saldo: ' . $e->getMessage());
             return response()->json([
                 'success' => false,

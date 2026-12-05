@@ -268,6 +268,7 @@ class DistribucionController extends Controller
                 ->filter(fn ($g) => !empty($g['id_transportadora']))
                 ->values();
 
+            // Validar guías obligatorias para provincia
             if ($nuevoEstado === 'En Transportadora') {
                 $asignacion = DB::connection('mysql_gestion_comercial_alimentos')
                     ->table('operacion_pedidos_operadores_clientes as opc')
@@ -296,6 +297,7 @@ class DistribucionController extends Controller
                 'FechaActualiza'      => now(),
             ]);
 
+            // Crear guías y cobrar envío
             if ($nuevoEstado === 'En Transportadora' && $guias->isNotEmpty()) {
                 foreach ($guias as $guia) {
                     if (!$this->fechaEsAbierta((int) $guia['id_fecha_envio'], $clienteId, $pedido->IdSucursal)) {
@@ -329,31 +331,64 @@ class DistribucionController extends Controller
                         ->lockForUpdate()
                         ->first();
 
-                    if ($billeteraCliente && (float) $billeteraCliente->SaldoActual >= $totalCosto) {
+                    if (!$billeteraCliente) {
+                        $conexion->rollBack();
+                        return response()->json([
+                            'success' => false,
+                            'message' => 'El operador no tiene billetera activa en esta sucursal. No se puede despachar.'
+                        ], 422);
+                    }
+
+                    $saldoActual = (float) $billeteraCliente->SaldoActual;
+                    $deudaActual = (float) $billeteraCliente->DeudaPendiente;
+                    $limiteDeuda = (float) $billeteraCliente->LimiteDeuda;
+
+                    $aCobrarDelSaldo = min($saldoActual, $totalCosto);
+                    $faltante        = $totalCosto - $aCobrarDelSaldo;
+
+                    // Validar límite de deuda (si está configurado)
+                    if ($faltante > 0 && $limiteDeuda > 0 && ($deudaActual + $faltante) > $limiteDeuda) {
+                        $conexion->rollBack();
+                        return response()->json([
+                            'success' => false,
+                            'message' => sprintf(
+                                'Límite de deuda superado. Deuda actual: Bs. %s / Límite: Bs. %s / Faltante: Bs. %s',
+                                number_format($deudaActual, 2),
+                                number_format($limiteDeuda, 2),
+                                number_format($faltante, 2)
+                            ),
+                        ], 422);
+                    }
+
+                    // 1. Cobrar lo que alcance del saldo
+                    if ($aCobrarDelSaldo > 0) {
                         $billeteraCliente->cobrarEnvio(
-                            $totalCosto,
+                            $aCobrarDelSaldo,
                             $pedido->IdPedidoCliente,
                             "Cobro Envío - Pedido #{$pedido->NumeroPedido} - {$guias->count()} guía(s)",
                             $operadorId
                         );
+                    }
 
-                        Cache::forget(
-                            "billetera_operador_{$billeteraCliente->IdOperador}_{$billeteraCliente->IdCliente}_{$billeteraCliente->IdSucursal}"
+                    // 2. Registrar deuda por el faltante
+                    if ($faltante > 0) {
+                        $billeteraCliente->registrarDeudaEnvio(
+                            $faltante,
+                            $pedido->IdPedidoCliente,
+                            "Cobro envío pendiente - Pedido #{$pedido->NumeroPedido} - {$guias->count()} guía(s)",
+                            $operadorId
                         );
 
-                        Log::info("✅ Costo de envío descontado (agrupado)", [
+                        Log::info("Deuda registrada por envío", [
                             'IdPedido'    => $pedido->IdPedidoCliente,
-                            'Total'       => $totalCosto,
-                            'Guias'       => $guias->count(),
+                            'Faltante'    => $faltante,
                             'IdBilletera' => $billeteraCliente->IdBilletera,
                         ]);
-                    } else {
-                        Log::warning("Pedido despachado sin cobrar envío (falta de saldo/billetera)", [
-                            'IdPedido' => $pedido->IdPedidoCliente,
-                            'Total'    => $totalCosto,
-                            'Guias'    => $guias->count(),
-                        ]);
                     }
+
+                    Cache::forget(
+                        "billetera_operador_{$billeteraCliente->IdOperador}_{$billeteraCliente->IdCliente}_{$billeteraCliente->IdSucursal}"
+                    );
                 }
             }
 

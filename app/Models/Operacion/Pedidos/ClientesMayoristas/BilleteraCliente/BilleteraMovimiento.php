@@ -24,6 +24,8 @@ class BilleteraMovimiento extends Model
         'SaldoDespues',
         'IdPedidoCliente',
         'IdMovimientoOrigen',
+        'IdMovimientoPago',      // ← NUEVO
+        'FechaLiquidacion',      // ← NUEVO
         'Glosa',
         'Observaciones',
         'OrigenPago',
@@ -40,6 +42,7 @@ class BilleteraMovimiento extends Model
         'SaldoDespues' => 'decimal:3',
         'FechaMovimiento' => 'datetime',
         'FechaCreacion' => 'datetime',
+        'FechaLiquidacion' => 'datetime',   // ← NUEVO
     ];
 
     // ============================================================
@@ -130,10 +133,12 @@ class BilleteraMovimiento extends Model
             'AJUSTE_POSITIVO' => 'Ajuste (+)',
             'AJUSTE_NEGATIVO' => 'Ajuste (−)',
             'ANULACION' => 'Anulación',
-            'DEVOLUCION' => 'Devolución por Reclamo', // 🔥 Ya está en tu código original
+            'DEVOLUCION' => 'Devolución por Reclamo',
             'TRANSFERENCIA_IN' => 'Transferencia recibida',
             'TRANSFERENCIA_OUT' => 'Transferencia enviada',
             'VENCIMIENTO' => 'Vencimiento',
+            'COBRO_PENDIENTE' => 'Cobro de envío pendiente',  // ← NUEVO
+            'COBRO_ENVIO' => 'Cobro de envío',                // ← NUEVO
             default => $this->Tipo,
         };
     }

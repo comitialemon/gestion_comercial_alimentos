@@ -203,6 +203,15 @@ const saldoFormateado = computed(() => {
     return s.toLocaleString('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 })
 
+// 🔥 NUEVO: deuda formateada
+const deudaFormateada = computed(() => {
+    const d = parseFloat(props.billetera?.DeudaPendiente || 0)
+    return d.toLocaleString('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+})
+
+// 🔥 NUEVO: ¿tiene deuda?
+const tieneDeuda = computed(() => parseFloat(props.billetera?.DeudaPendiente || 0) > 0)
+
 const formatearFechaHora = (fecha) => {
     if (!fecha) return '-'
     return new Date(fecha).toLocaleString('es-BO', {
@@ -230,7 +239,6 @@ const getFechaEnvio = (mov) => {
     return envio ? formatearFecha(envio.fecha_envio.Fecha) : '-'
 }
 
-// 🔥 ¿Es recarga por QR?
 const esRecargaQR = (mov) => mov.Tipo === 'ABONO' && mov.OrigenPago === 'QR_BANCO'
 
 const getTipoBadge = (tipo, mov) => {
@@ -244,6 +252,8 @@ const getTipoBadge = (tipo, mov) => {
         'DEVOLUCION': 'bg-yellow-100 text-yellow-800',
         'TRANSFERENCIA_OUT': 'bg-orange-100 text-orange-800',
         'TRANSFERENCIA_IN': 'bg-green-100 text-green-800',
+        'COBRO_PENDIENTE': 'bg-red-100 text-red-800',       // 🔥 NUEVO
+        'COBRO_ENVIO': 'bg-orange-100 text-orange-800',      // 🔥 NUEVO
     }
     return badges[tipo] || 'bg-gray-100 text-gray-800'
 }
@@ -259,6 +269,8 @@ const getTipoLabel = (tipo, mov) => {
         'DEVOLUCION': 'Devolución',
         'TRANSFERENCIA_OUT': 'Cobro envío',
         'TRANSFERENCIA_IN': 'Transferencia',
+        'COBRO_PENDIENTE': 'Cobro pendiente',   // 🔥 NUEVO
+        'COBRO_ENVIO': 'Cobro deuda',            // 🔥 NUEVO
     }
     return labels[tipo] || tipo
 }
@@ -274,6 +286,8 @@ const getTipoIcono = (tipo, mov) => {
         'DEVOLUCION': 'fa-undo-alt',
         'TRANSFERENCIA_OUT': 'fa-truck',
         'TRANSFERENCIA_IN': 'fa-exchange-alt',
+        'COBRO_PENDIENTE': 'fa-exclamation-triangle',   // 🔥 NUEVO
+        'COBRO_ENVIO': 'fa-check-double',                // 🔥 NUEVO
     }
     return iconos[tipo] || 'fa-circle'
 }
@@ -335,6 +349,25 @@ const subtotalPedido = (mov) => {
 
             <!-- CON BILLETERA -->
             <div v-else>
+
+                <!-- 🔥 BANNER DEUDA PENDIENTE -->
+                <div
+                    v-if="tieneDeuda"
+                    class="bg-red-50 border-l-4 border-red-500 text-red-800 p-4 mb-4 rounded-r-lg shadow-sm"
+                >
+                    <div class="flex items-start gap-3">
+                        <span class="text-2xl">⚠️</span>
+                        <div>
+                            <p class="font-bold text-base">
+                                Deuda pendiente: Bs. {{ deudaFormateada }}
+                            </p>
+                            <p class="text-sm mt-1">
+                                Corresponde a cobros de envío no cubiertos. Se descontará automáticamente en tu próxima recarga.
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- HEADER -->
                 <div
                     class="rounded-2xl shadow-lg p-5 sm:p-6 mb-4 text-white relative overflow-hidden"
@@ -374,7 +407,7 @@ const subtotalPedido = (mov) => {
                             Tu billetera está inactiva. Contacta al encargado para reactivarla.
                         </div>
 
-                        <div class="grid grid-cols-2 gap-3 mt-4 pt-4 border-t border-white/20">
+                        <div class="grid grid-cols-3 gap-3 mt-4 pt-4 border-t border-white/20">
                             <div>
                                 <p class="text-[10px] opacity-70 uppercase">Total cargado</p>
                                 <p class="text-sm font-semibold">Bs. {{ parseFloat(billetera.TotalCargado || 0).toLocaleString('es-BO', { minimumFractionDigits: 2 }) }}</p>
@@ -382,6 +415,10 @@ const subtotalPedido = (mov) => {
                             <div>
                                 <p class="text-[10px] opacity-70 uppercase">Total consumido</p>
                                 <p class="text-sm font-semibold">Bs. {{ parseFloat(billetera.TotalConsumido || 0).toLocaleString('es-BO', { minimumFractionDigits: 2 }) }}</p>
+                            </div>
+                            <div>
+                                <p class="text-[10px] opacity-70 uppercase">Deuda pendiente</p>
+                                <p class="text-sm font-semibold" :class="tieneDeuda ? 'text-red-200' : ''">Bs. {{ deudaFormateada }}</p>
                             </div>
                         </div>
                     </div>

@@ -77,6 +77,14 @@ const totalConsumidoFormateado = computed(() => {
     })
 })
 
+// 🔥 NUEVO: deuda pendiente
+const deudaFormateada = computed(() => {
+    const d = parseFloat(props.billetera.DeudaPendiente || 0)
+    return d.toLocaleString('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+})
+
+const tieneDeuda = computed(() => parseFloat(props.billetera.DeudaPendiente || 0) > 0)
+
 // ==================== FUNCIONES ====================
 const aplicarFiltros = () => {
     router.get(`/operacion/pedidos/clientes-mayoristas/billeteras/${props.billetera.IdBilletera}`, {
@@ -277,6 +285,8 @@ const getTipoBadge = (tipo, mov) => {
         'DEVOLUCION': 'bg-yellow-100 text-yellow-700',
         'TRANSFERENCIA_OUT': 'bg-orange-100 text-orange-700',
         'TRANSFERENCIA_IN': 'bg-emerald-100 text-emerald-700',
+        'COBRO_PENDIENTE': 'bg-red-100 text-red-700',          // 🔥 NUEVO
+        'COBRO_ENVIO': 'bg-orange-100 text-orange-700',         // 🔥 NUEVO
     }
     return badges[tipo] || 'bg-gray-100 text-gray-600'
 }
@@ -292,6 +302,8 @@ const getTipoLabel = (tipo, mov) => {
         'DEVOLUCION': 'Devolución',
         'TRANSFERENCIA_OUT': 'Cobro envío',
         'TRANSFERENCIA_IN': 'Transferencia',
+        'COBRO_PENDIENTE': 'Cobro pendiente',   // 🔥 NUEVO
+        'COBRO_ENVIO': 'Cobro deuda',            // 🔥 NUEVO
     }
     return labels[tipo] || tipo
 }
@@ -307,6 +319,8 @@ const getTipoIcono = (tipo, mov) => {
         'DEVOLUCION': 'fa-undo-alt',
         'TRANSFERENCIA_OUT': 'fa-truck',
         'TRANSFERENCIA_IN': 'fa-exchange-alt',
+        'COBRO_PENDIENTE': 'fa-exclamation-triangle',   // 🔥 NUEVO
+        'COBRO_ENVIO': 'fa-check-double',                // 🔥 NUEVO
     }
     return iconos[tipo] || 'fa-circle'
 }
@@ -371,6 +385,24 @@ onUnmounted(() => {
                     </span>
                 </div>
 
+                <!-- 🔥 BANNER DEUDA PENDIENTE -->
+                <div
+                    v-if="tieneDeuda"
+                    class="bg-red-50 border-l-4 border-red-500 text-red-800 p-4 mb-4 rounded-r-lg shadow-sm"
+                >
+                    <div class="flex items-start gap-3">
+                        <span class="text-2xl">⚠️</span>
+                        <div>
+                            <p class="font-bold text-base">
+                                Deuda pendiente: Bs. {{ deudaFormateada }}
+                            </p>
+                            <p class="text-sm mt-1">
+                                Corresponde a cobros de envío no cubiertos. Se descontará automáticamente en la próxima recarga.
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- ==================== HEADER BILLETERA ==================== -->
                 <div
                     class="rounded-xl shadow-sm p-4 mb-4 text-white overflow-hidden relative"
@@ -407,7 +439,7 @@ onUnmounted(() => {
                             </div>
                         </div>
 
-                        <div class="grid grid-cols-2 gap-3 text-right">
+                        <div class="grid grid-cols-3 gap-3 text-right">
                             <div>
                                 <p class="text-[9px] opacity-70 uppercase">Total cargado</p>
                                 <p class="text-sm font-bold">Bs. {{ totalCargadoFormateado }}</p>
@@ -415,6 +447,10 @@ onUnmounted(() => {
                             <div>
                                 <p class="text-[9px] opacity-70 uppercase">Total consumido</p>
                                 <p class="text-sm font-bold">Bs. {{ totalConsumidoFormateado }}</p>
+                            </div>
+                            <div>
+                                <p class="text-[9px] opacity-70 uppercase">Deuda pendiente</p>
+                                <p class="text-sm font-bold" :class="tieneDeuda ? 'text-red-200' : ''">Bs. {{ deudaFormateada }}</p>
                             </div>
                         </div>
                     </div>
@@ -489,6 +525,8 @@ onUnmounted(() => {
                                 <option value="ANULACION">Anulaciones</option>
                                 <option value="DEVOLUCION">Devoluciones</option>
                                 <option value="TRANSFERENCIA_OUT">Cobros envío</option>
+                                <option value="COBRO_PENDIENTE">Cobros pendientes</option>
+                                <option value="COBRO_ENVIO">Cobros de deuda</option>
                             </select>
 
                             <input type="date" v-model="filtroDesde" @change="aplicarFiltros"
@@ -673,6 +711,11 @@ onUnmounted(() => {
                 </div>
 
                 <div class="p-4 space-y-3">
+                    <div v-if="tieneDeuda" class="p-2 bg-red-50 border border-red-200 rounded-md text-[10px] text-red-800 flex items-start gap-1.5">
+                        <i class="fas fa-exclamation-triangle mt-0.5 text-[10px]"></i>
+                        <span>Al recargar, se descontarán automáticamente <strong>Bs. {{ deudaFormateada }}</strong> de deuda pendiente.</span>
+                    </div>
+
                     <div>
                         <label class="text-[10px] text-gray-500 font-medium block mb-0.5">Monto *</label>
                         <div class="relative">

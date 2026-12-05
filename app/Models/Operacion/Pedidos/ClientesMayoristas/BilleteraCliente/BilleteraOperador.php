@@ -21,6 +21,8 @@ class BilleteraOperador extends Model
         'IdCliente',
         'IdSucursal',
         'SaldoActual',
+        'DeudaPendiente',      // ← NUEVO
+        'LimiteDeuda',         // ← NUEVO
         'SaldoInicial',
         'TotalCargado',
         'TotalConsumido',
@@ -37,6 +39,8 @@ class BilleteraOperador extends Model
 
     protected $casts = [
         'SaldoActual' => 'decimal:3',
+        'DeudaPendiente' => 'decimal:3',    // ← NUEVO
+        'LimiteDeuda' => 'decimal:3',       // ← NUEVO
         'SaldoInicial' => 'decimal:3',
         'TotalCargado' => 'decimal:3',
         'TotalConsumido' => 'decimal:3',
@@ -147,7 +151,16 @@ class BilleteraOperador extends Model
     {
         return (float) $this->SaldoActual >= $monto;
     }
+    public function tieneDeudaPendiente(): bool
+    {
+        return (float) $this->DeudaPendiente > 0;
+    }
 
+    public function puedeEndeudarse(float $montoNuevo): bool
+    {
+        if ((float) $this->LimiteDeuda <= 0) return true; // sin límite
+        return ((float) $this->DeudaPendiente + $montoNuevo) <= (float) $this->LimiteDeuda;
+    }
     /**
      * ¿El saldo está por debajo del mínimo configurado?
      * 
@@ -659,6 +672,165 @@ class BilleteraOperador extends Model
                 $this->refresh();
 
                 return $movimiento;
+            });
+    }
+    public function getTipoLabelAttribute(): string
+    {
+        return match ($this->Tipo) {
+            'ABONO' => 'Abono',
+            'CARGO' => 'Cargo por pedido',
+            'AJUSTE_POSITIVO' => 'Ajuste (+)',
+            'AJUSTE_NEGATIVO' => 'Ajuste (−)',
+            'ANULACION' => 'Anulación',
+            'DEVOLUCION' => 'Devolución por Reclamo',
+            'TRANSFERENCIA_IN' => 'Transferencia recibida',
+            'TRANSFERENCIA_OUT' => 'Transferencia enviada',
+            'VENCIMIENTO' => 'Vencimiento',
+            'COBRO_PENDIENTE' => 'Cobro de envío pendiente',  // ← NUEVO
+            'COBRO_ENVIO' => 'Cobro de envío',                // ← NUEVO
+            default => $this->Tipo,
+        };
+    }
+        /**
+     * Registra una deuda por cobro de envío pendiente.
+     * NO descuenta del SaldoActual, solo acumula en DeudaPendiente.
+     */
+    public function registrarDeudaEnvio(
+        float $monto,
+        int $idPedidoCliente,
+        string $glosa,
+        int $operadorId
+    ): BilleteraMovimiento {
+        if ($monto <= 0) {
+            throw new \Exception('El monto de la deuda debe ser mayor a 0.');
+        }
+
+        return DB::connection('mysql_gestion_comercial_alimentos')
+            ->transaction(function () use ($monto, $idPedidoCliente, $glosa, $operadorId) {
+                $billetera = self::where('IdBilletera', $this->IdBilletera)
+                    ->lockForUpdate()
+                    ->first();
+
+                if (!$billetera) {
+                    throw new \Exception('Billetera no encontrada.');
+                }
+
+                $saldoActual = (float) $billetera->SaldoActual;
+
+                $movimiento = BilleteraMovimiento::create([
+                    'IdBilletera'             => $billetera->IdBilletera,
+                    'IdOperadorPedidoCliente' => $billetera->IdOperadorPedidoCliente,
+                    'IdOperador'              => $billetera->IdOperador,
+                    'IdCliente'               => $billetera->IdCliente,
+                    'IdSucursal'              => $billetera->IdSucursal,
+                    'Tipo'                    => 'COBRO_PENDIENTE',
+                    'Monto'                   => -$monto,
+                    'SaldoAntes'              => $saldoActual,
+                    'SaldoDespues'            => $saldoActual,
+                    'IdPedidoCliente'         => $idPedidoCliente,
+                    'IdMovimientoOrigen'      => null,
+                    'Glosa'                   => $glosa,
+                    'Observaciones'           => 'Cobro de envío pendiente (sin saldo suficiente)',
+                    'OrigenPago'              => 'SISTEMA',
+                    'ReferenciaPago'          => null,
+                    'IdOperadorInserta'       => $operadorId,
+                    'FechaMovimiento'         => now(),
+                    'FechaCreacion'           => now(),
+                ]);
+
+                $billetera->update([
+                    'DeudaPendiente' => (float) $billetera->DeudaPendiente + $monto,
+                    'IdOperadorActualiza' => $operadorId,
+                    'FechaUltimaActualizacion' => now(),
+                ]);
+
+                $this->refresh();
+
+                return $movimiento;
+            });
+    }
+
+    /**
+     * Aplica un pago a la deuda pendiente.
+     * Devuelve el monto efectivamente aplicado.
+     */
+    public function aplicarPagoDeuda(
+        float $montoDisponible,
+        string $glosa,
+        int $operadorId
+    ): float {
+        $deudaActual = (float) $this->DeudaPendiente;
+
+        if ($deudaActual <= 0 || $montoDisponible <= 0) {
+            return 0;
+        }
+
+        $montoAplicar = min($montoDisponible, $deudaActual);
+
+        return DB::connection('mysql_gestion_comercial_alimentos')
+            ->transaction(function () use ($montoAplicar, $glosa, $operadorId) {
+                $billetera = self::where('IdBilletera', $this->IdBilletera)
+                    ->lockForUpdate()
+                    ->first();
+
+                if (!$billetera) {
+                    throw new \Exception('Billetera no encontrada.');
+                }
+
+                $saldoAntes = (float) $billetera->SaldoActual;
+                $saldoDespues = $saldoAntes - $montoAplicar;
+
+                $movPago = BilleteraMovimiento::create([
+                    'IdBilletera'             => $billetera->IdBilletera,
+                    'IdOperadorPedidoCliente' => $billetera->IdOperadorPedidoCliente,
+                    'IdOperador'              => $billetera->IdOperador,
+                    'IdCliente'               => $billetera->IdCliente,
+                    'IdSucursal'              => $billetera->IdSucursal,
+                    'Tipo'                    => 'COBRO_ENVIO',
+                    'Monto'                   => -$montoAplicar,
+                    'SaldoAntes'              => $saldoAntes,
+                    'SaldoDespues'            => $saldoDespues,
+                    'IdPedidoCliente'         => null,
+                    'IdMovimientoOrigen'      => null,
+                    'Glosa'                   => $glosa,
+                    'Observaciones'           => 'Liquidación de deuda pendiente por recarga',
+                    'OrigenPago'              => 'SISTEMA',
+                    'ReferenciaPago'          => null,
+                    'IdOperadorInserta'       => $operadorId,
+                    'FechaMovimiento'         => now(),
+                    'FechaCreacion'           => now(),
+                ]);
+
+                $billetera->update([
+                    'SaldoActual'     => $saldoDespues,
+                    'DeudaPendiente'  => (float) $billetera->DeudaPendiente - $montoAplicar,
+                    'TotalConsumido'  => (float) $billetera->TotalConsumido + $montoAplicar,
+                    'IdOperadorActualiza' => $operadorId,
+                    'FechaUltimaActualizacion' => now(),
+                ]);
+
+                // Marcar COBRO_PENDIENTE como liquidados (FIFO)
+                $pendientes = BilleteraMovimiento::where('IdBilletera', $billetera->IdBilletera)
+                    ->where('Tipo', 'COBRO_PENDIENTE')
+                    ->whereNull('IdMovimientoPago')
+                    ->orderBy('FechaMovimiento', 'asc')
+                    ->orderBy('IdMovimiento', 'asc')
+                    ->get();
+
+                $restante = $montoAplicar;
+                foreach ($pendientes as $pend) {
+                    if ($restante <= 0) break;
+                    $restante -= abs((float) $pend->Monto);
+
+                    $pend->update([
+                        'IdMovimientoPago' => $movPago->IdMovimiento,
+                        'FechaLiquidacion' => now(),
+                    ]);
+                }
+
+                $this->refresh();
+
+                return $montoAplicar;
             });
     }
 }
