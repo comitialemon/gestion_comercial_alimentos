@@ -29,9 +29,7 @@ class InformePedidosClientesMayoristasController extends Controller
 
         $fechaSeleccionada = $request->get('fecha', Carbon::now('America/La_Paz')->format('Y-m-d'));
         $operadorFiltro    = $request->get('operador_id');
-
-        // ✅ NUEVO FILTRO
-        $tipoUbicacion = $request->get('tipo_ubicacion'); // 'ciudad' | 'provincia' | null
+        $tipoUbicacion     = $request->get('tipo_ubicacion'); // 'ciudad' | 'provincia' | null
 
         $operadorFiltroNombre = null;
         if ($operadorFiltro) {
@@ -52,7 +50,7 @@ class InformePedidosClientesMayoristasController extends Controller
                 $clienteId,
                 $fechaSeleccionada,
                 $operadorFiltro,
-                $tipoUbicacion        // ✅ nuevo
+                $tipoUbicacion
             );
             $matriz = $datos['matriz'] ?? null;
             $detalle = $datos['detalle'] ?? null;
@@ -65,7 +63,7 @@ class InformePedidosClientesMayoristasController extends Controller
             'fechaSeleccionada'    => $fechaSeleccionada,
             'operadorFiltro'       => $operadorFiltro,
             'operadorFiltroNombre' => $operadorFiltroNombre,
-            'tipoUbicacion'        => $tipoUbicacion,   // ✅ nuevo
+            'tipoUbicacion'        => $tipoUbicacion,
             'matriz'               => $matriz,
             'detalle'              => $detalle,
             'resumen'              => $resumen,
@@ -127,6 +125,38 @@ class InformePedidosClientesMayoristasController extends Controller
         ]);
     }
 
+    /**
+     * Aplica el filtro de Ciudad/Provincia a una query de PedidoCliente.
+     * Criterio: si el usuario eligió "ciudad", solo se incluyen pedidos cuyo
+     * IdOperador tenga Ciudad = 1 en operacion_pedidos_operadores_clientes
+     * (mismo criterio que la pantalla). Igual para provincia.
+     */
+    private function filtrarPorUbicacion($query, $tipoUbicacion, $clienteId)
+    {
+        if ($tipoUbicacion !== 'ciudad' && $tipoUbicacion !== 'provincia') {
+            return $query;
+        }
+
+        $campo = $tipoUbicacion === 'ciudad' ? 'Ciudad' : 'Provincia';
+
+        $operadoresPermitidos = DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('operacion_pedidos_operadores_clientes')
+            ->where($campo, 1)
+            ->where('IdCliente', $clienteId)
+            ->where('ActivoInactivo', 1)
+            ->whereNotNull('IdOperador')
+            ->pluck('IdOperador')
+            ->unique()
+            ->values()
+            ->toArray();
+
+        if (empty($operadoresPermitidos)) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        return $query->whereIn('IdOperador', $operadoresPermitidos);
+    }
+
     private function obtenerDatosCombinados($clienteId, $fecha, $operadorFiltro = null, $tipoUbicacion = null)
     {
         $query = PedidoCliente::where('IdCliente', $clienteId)
@@ -143,25 +173,8 @@ class InformePedidosClientesMayoristasController extends Controller
             $query->where('IdOperador', $operadorFiltro);
         }
 
-        // ✅ FILTRO CIUDAD / PROVINCIA
-        if ($tipoUbicacion === 'ciudad' || $tipoUbicacion === 'provincia') {
-            $campo = $tipoUbicacion === 'ciudad' ? 'Ciudad' : 'Provincia';
-
-            $operadoresPermitidos = DB::connection('mysql_gestion_comercial_alimentos')
-                ->table('operacion_pedidos_operadores_clientes')
-                ->where($campo, 1)
-                ->whereNotNull('IdOperador')
-                ->pluck('IdOperador')
-                ->unique()
-                ->values()
-                ->toArray();
-
-            if (empty($operadoresPermitidos)) {
-                return ['matriz' => null, 'detalle' => null, 'resumen' => null];
-            }
-
-            $query->whereIn('IdOperador', $operadoresPermitidos);
-        }
+        // ✅ FILTRO CIUDAD / PROVINCIA (centralizado)
+        $query = $this->filtrarPorUbicacion($query, $tipoUbicacion, $clienteId);
 
         $pedidos = $query
             ->orderBy('IdSucursal')
@@ -361,14 +374,23 @@ class InformePedidosClientesMayoristasController extends Controller
     public function exportarPdfResumen(Request $request)
     {
         $request->validate([
-            'fecha' => 'required|date',
+            'fecha'          => 'required|date',
+            'operador_id'    => 'nullable|integer',
+            'tipo_ubicacion' => 'nullable|in:ciudad,provincia',
         ]);
 
-        $clienteId = session('cliente_id');
-        $operadorId = session('operador_id');
-        $fecha = $request->fecha;
+        $clienteId      = session('cliente_id');
+        $operadorId     = session('operador_id');
+        $fecha          = $request->fecha;
+        $operadorFiltro = $request->operador_id;
+        $tipoUbicacion  = $request->tipo_ubicacion;
 
-        $datos = $this->obtenerDatosCombinados($clienteId, $fecha);
+        $datos = $this->obtenerDatosCombinados(
+            $clienteId,
+            $fecha,
+            $operadorFiltro,
+            $tipoUbicacion
+        );
         
         if (!$datos['matriz']) {
             return redirect()->back()->with('error', 'No hay datos para la fecha seleccionada.');
@@ -577,14 +599,16 @@ class InformePedidosClientesMayoristasController extends Controller
     public function exportarPdfDetalle(Request $request)
     {
         $request->validate([
-            'fecha'       => 'required|date',
-            'operador_id' => 'nullable|integer',
+            'fecha'          => 'required|date',
+            'operador_id'    => 'nullable|integer',
+            'tipo_ubicacion' => 'nullable|in:ciudad,provincia',
         ]);
 
         $clienteId      = session('cliente_id');
         $operadorId     = session('operador_id');
         $fecha          = $request->fecha;
         $operadorFiltro = $request->operador_id;
+        $tipoUbicacion  = $request->tipo_ubicacion;
 
         $query = PedidoCliente::where('IdCliente', $clienteId)
             ->whereDate('FechaEntrega', $fecha)
@@ -600,6 +624,9 @@ class InformePedidosClientesMayoristasController extends Controller
         if (!empty($operadorFiltro)) {
             $query->where('IdOperador', $operadorFiltro);
         }
+
+        // ✅ FILTRO CIUDAD / PROVINCIA
+        $query = $this->filtrarPorUbicacion($query, $tipoUbicacion, $clienteId);
 
         $pedidos = $query
             ->orderBy('IdSucursal')
@@ -737,7 +764,7 @@ class InformePedidosClientesMayoristasController extends Controller
             $pdf->Cell(58, $altoFila, $pedido->EstadoPedido ?? 'Pendiente', 0, 0, 'L');
             $yInfoDer += $altoFila;
 
-            // ✅ TIPO PRECIO (CF / SF EN NEGRILLA Y MAYÚSCULA)
+            // TIPO PRECIO (CF / SF EN NEGRILLA Y MAYÚSCULA)
             $tipoPrecioLabel = ($pedido->TipoPrecio === 'con_factura') ? 'CF' : 'SF';
 
             $pdf->SetFont('helvetica', 'B', 8);
@@ -757,14 +784,14 @@ class InformePedidosClientesMayoristasController extends Controller
                 ->first();
 
             $destino = null;
-            $tipoUbicacion = null;
+            $tipoUbicacionTexto = null;
 
             if ($configOperador) {
                 $ubicaciones = [];
                 if ($configOperador->Ciudad == 1) $ubicaciones[] = 'Ciudad';
                 if ($configOperador->Provincia == 1) $ubicaciones[] = 'Provincia';
 
-                $tipoUbicacion = !empty($ubicaciones) ? implode(' / ', $ubicaciones) : null;
+                $tipoUbicacionTexto = !empty($ubicaciones) ? implode(' / ', $ubicaciones) : null;
 
                 $destinoRaw = $configOperador->Destino ?? null;
                 $destino = trim((string) ($destinoRaw ?? ''));
@@ -773,7 +800,7 @@ class InformePedidosClientesMayoristasController extends Controller
                 }
             }
 
-            // ✅ DESTINO SUBE DE POSICIÓN
+            // DESTINO
             if (!empty($destino)) {
                 $pdf->SetFont('helvetica', 'B', 8);
                 $pdf->SetXY($colDer_label, $yInfoDer);
@@ -784,18 +811,18 @@ class InformePedidosClientesMayoristasController extends Controller
                 $yInfoDer += $altoFila;
             }
 
-            // ✅ TIPO (CIUDAD / PROVINCIA) QUEDA AL FINAL
-            if (!empty($tipoUbicacion)) {
+            // TIPO (CIUDAD / PROVINCIA)
+            if (!empty($tipoUbicacionTexto)) {
                 $pdf->SetFont('helvetica', 'B', 8);
                 $pdf->SetXY($colDer_label, $yInfoDer);
                 $pdf->Cell(30, $altoFila, 'Tipo:', 0, 0, 'L');
                 $pdf->SetFont('helvetica', '', 8);
                 $pdf->SetXY($colDer_valor, $yInfoDer);
-                $pdf->Cell(58, $altoFila, $tipoUbicacion, 0, 0, 'L');
+                $pdf->Cell(58, $altoFila, $tipoUbicacionTexto, 0, 0, 'L');
                 $yInfoDer += $altoFila;
             }
 
-            // 🔥 NUEVO: TIPO DE ENTREGA
+            // TIPO DE ENTREGA
             $tipoEntregaTexto = ($pedido->TipoEntrega === 'recojo_fabrica') ? 'RECOJO EN FÁBRICA' : 'ENVÍO';
             $pdf->SetFont('helvetica', 'B', 8);
             $pdf->SetXY($colDer_label, $yInfoDer);
@@ -805,7 +832,7 @@ class InformePedidosClientesMayoristasController extends Controller
             $pdf->Cell(58, $altoFila, $tipoEntregaTexto, 0, 0, 'L'); 
             $yInfoDer += $altoFila;
 
-            // 🔥 NUEVO: SUCURSAL DE ENTREGA
+            // SUCURSAL DE ENTREGA
             $nombreSucursalEntrega = null;
             if ($pedido->IdSucursalEntrega) {
                 $sucursalEntrega = DB::connection('mysql_gestion_comercial_alimentos')
@@ -1145,7 +1172,6 @@ class InformePedidosClientesMayoristasController extends Controller
             $totalContenedores= $detallesAgrupados->count();
             $totalGeneral     = $pedido->detalles->sum(fn ($item) => $item->Cantidad * $item->Precio);
             
-            // 🔥 NUEVO: Sumar el envío
             $totalConEnvio    = $totalGeneral + (float)$pedido->CostoEnvio;
 
             $pdf->SetFont('helvetica', 'B', 8);
@@ -1160,7 +1186,6 @@ class InformePedidosClientesMayoristasController extends Controller
             $pdf->Line(10, $y, 206, $y);
             $y += 4;
 
-            // 🔥 NUEVO: Desglose de envío si aplica
             if ($pedido->TipoEntrega === 'envio' && (float)$pedido->CostoEnvio > 0) {
                 $pdf->SetFont('helvetica', 'B', 10);
                 $pdf->SetTextColor(100, 100, 100);
@@ -1183,7 +1208,6 @@ class InformePedidosClientesMayoristasController extends Controller
             $pdf->SetXY(10, $y);
             $pdf->Cell(136, 7, 'TOTAL GENERAL DEL PEDIDO', 0, 0, 'R');
             $pdf->SetXY(146, $y);
-            // 🔥 Usamos el total que incluye envío
             $pdf->Cell(60, 7, 'Bs. ' . number_format($totalConEnvio, 2, ',', '.'), 0, 1, 'R');
             $y += 10;
 
@@ -1521,14 +1545,16 @@ class InformePedidosClientesMayoristasController extends Controller
     public function exportarPdfResumenProductos(Request $request)
     {
         $request->validate([
-            'fecha' => 'required|date',
-            'operador_id' => 'nullable|integer',
+            'fecha'          => 'required|date',
+            'operador_id'    => 'nullable|integer',
+            'tipo_ubicacion' => 'nullable|in:ciudad,provincia',
         ]);
 
-        $clienteId = session('cliente_id');
-        $operadorId = session('operador_id');
-        $fecha = $request->fecha;
+        $clienteId      = session('cliente_id');
+        $operadorId     = session('operador_id');
+        $fecha          = $request->fecha;
         $operadorFiltro = $request->operador_id;
+        $tipoUbicacion  = $request->tipo_ubicacion;
 
         $query = PedidoCliente::where('IdCliente', $clienteId)
             ->whereDate('FechaEntrega', $fecha)
@@ -1542,6 +1568,9 @@ class InformePedidosClientesMayoristasController extends Controller
         if (!empty($operadorFiltro)) {
             $query->where('IdOperador', $operadorFiltro);
         }
+
+        // ✅ FILTRO CIUDAD / PROVINCIA
+        $query = $this->filtrarPorUbicacion($query, $tipoUbicacion, $clienteId);
 
         $pedidos = $query
             ->orderBy('IdSucursal')
@@ -1670,6 +1699,14 @@ class InformePedidosClientesMayoristasController extends Controller
             $pdf->Cell(98, 4.5, 'Operador: Todos', 0, 1, 'R');
         }
         $y += 5;
+
+        // ✅ Indicar ubicación en el PDF si aplica
+        if (!empty($tipoUbicacion)) {
+            $pdf->SetFont('helvetica', '', 7.5);
+            $pdf->SetXY(10, $y);
+            $pdf->Cell(196, 4, 'Ubicación: ' . ucfirst($tipoUbicacion), 0, 1, 'L');
+            $y += 5;
+        }
 
         $pdf->SetFont('helvetica', '', 7.5);
         $pdf->SetXY(10, $y);
