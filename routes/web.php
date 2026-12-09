@@ -148,6 +148,7 @@ use App\Http\Controllers\PuntoVenta\MesaController;
 use App\Http\Controllers\PuntoVenta\ComandaController;
 use App\Http\Controllers\PuntoVenta\PedidoMesaController;
 use App\Http\Controllers\PuntoVenta\CajaController;
+use App\Http\Controllers\Gestion\Inventario\ProductoHorneadoController;
 
 // ============================================
 // RUTAS PÚBLICAS (Sin autenticación)
@@ -463,7 +464,12 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
         // 3.13 INVENTARIO (TODOS LOS CONTROLLERS DE LA CARPETA Inventario)
         // ============================================================
         Route::prefix('inventario')->group(function () {
-            
+            //-----INVENTARIO PRODUCTOS HORNEADOS
+            Route::prefix('/productos-horneados')->group(function () {
+                Route::get('/', [ProductoHorneadoController::class, 'index'])->name('productos-horneados.index');
+                Route::get('/cargar', [ProductoHorneadoController::class, 'cargar'])->name('productos-horneados.cargar');
+                Route::post('/cargar', [ProductoHorneadoController::class, 'store'])->name('productos-horneados.store');
+            });
             // Catálogos (resource)
             Route::resource('producto-estado', ProductoEstadoController::class)->except(['show', 'create', 'edit']);
             Route::resource('producto-linea', ProductoLineaController::class)->except(['show', 'create', 'edit']);
@@ -729,7 +735,9 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
                 Route::get('/ver/{id}', [ProductoVentaController::class, 'verAprobacion'])->name('gestion.productos-aprobacion.ver');
             });
                 // 🔥 AGREGAR ESTA RUTA
-             Route::get('/producto-estado/insumos', [ProductoEstadoController::class, 'getInsumosId'])->name('gestion.producto-estado.insumos');
+            Route::get('/producto-estado/insumos', [ProductoEstadoController::class, 'getInsumosId'])->name('gestion.producto-estado.insumos');
+
+                
         });
 
 

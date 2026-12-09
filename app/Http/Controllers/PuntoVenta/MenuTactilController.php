@@ -142,9 +142,30 @@ class MenuTactilController extends Controller
             ->orderBy('Detalle')
             ->get(['IdDetalleProducto as id', 'Detalle as nombre', 'PrecioVenta']);
 
+        // 🔥 NUEVO: composición + stock horneado de todos los productos de la categoría
+        $productosIds = $productosQuery->pluck('id')->all();
+
+        $composiciones = DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('inventario_relacion_ventainventario_detalle')
+            ->whereIn('IdDetalleProducto', $productosIds)
+            ->get(['IdDetalleProducto', 'IdProducto', 'Porcion'])
+            ->groupBy('IdDetalleProducto');
+
+        $idsDetalle = $composiciones->flatten()->pluck('IdProducto')->unique()->values()->all();
+
+        $stocksHorneados = [];
+        if (!empty($idsDetalle)) {
+            $stocksHorneados = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('inventario_producto_horneado_stock')
+                ->where('IdCliente', $clienteId)
+                ->where('IdSucursal', $sucursalId)
+                ->whereIn('IdProductoVendible', $idsDetalle)
+                ->pluck('CantidadDisponible', 'IdProductoVendible')
+                ->toArray();
+        }
+
         $productos = [];
         foreach ($productosQuery as $producto) {
-            // Obtener imagen...
             $imagen = DB::connection('mysql_gestion_comercial_alimentos')
                 ->table('inventario_producto_imagen')
                 ->where('IdProducto', $producto->id)
@@ -174,7 +195,6 @@ class MenuTactilController extends Controller
                 $imagenSizes = '(max-width: 480px) 150px, (max-width: 768px) 300px, 400px';
             }
 
-            // Calcular precio
             $precioReal = $producto->PrecioVenta;
             $tipoPrecio = 'default';
 
@@ -208,7 +228,6 @@ class MenuTactilController extends Controller
                 }
             }
 
-            // 🔥 VERIFICAR DISPONIBILIDAD
             $diaSemana = date('N');
             $disponibleHoy = true;
             $diasDisponibles = 'Todos los días';
@@ -239,7 +258,6 @@ class MenuTactilController extends Controller
                 $diasDisponibles = 'Todos los días';
             }
 
-            // 🔥🔥🔥 NUEVO: VERIFICAR OPCIONES DE CAMBIO (UNIVERSAL) 🔥🔥🔥
             $tieneOpciones = DB::connection('mysql_gestion_comercial_alimentos')
                 ->table('inventario_relacion_ventainventario_combo_opcion')
                 ->where('id_producto_combo', $producto->id)
@@ -251,7 +269,6 @@ class MenuTactilController extends Controller
                 ->where('IdDetalleProducto', $producto->id)
                 ->exists();
 
-            // Determinar tipo de producto
             $tipoProducto = 'normal';
             if ($tieneComposicion && $tieneOpciones) {
                 $tipoProducto = 'combo';
@@ -259,6 +276,36 @@ class MenuTactilController extends Controller
                 $tipoProducto = 'pack';
             } elseif (!$tieneComposicion && $tieneOpciones) {
                 $tipoProducto = 'con_opciones';
+            }
+
+            // 🔥 Calcular horneados disponibles
+            // REGLA: si NINGÚN componente tiene fila en inventario_producto_horneado_stock,
+            // el producto NO se maneja con horneados → null (no bloquea, no muestra badge).
+            $horneadosDisponibles = null;
+            if ($tieneComposicion && $composiciones->has($producto->id)) {
+                $componentes = $composiciones->get($producto->id);
+                $minimo = null;
+                $hayAlgunStockRegistrado = false;
+
+                foreach ($componentes as $comp) {
+                    $porcion = (float) $comp->Porcion;
+                    if ($porcion <= 0) continue;
+
+                    if (array_key_exists($comp->IdProducto, $stocksHorneados)) {
+                        $hayAlgunStockRegistrado = true;
+                    }
+
+                    $stock = (float) ($stocksHorneados[$comp->IdProducto] ?? 0);
+                    $posibles = floor($stock / $porcion);
+
+                    if ($minimo === null || $posibles < $minimo) {
+                        $minimo = $posibles;
+                    }
+                }
+
+                if ($hayAlgunStockRegistrado && $minimo !== null) {
+                    $horneadosDisponibles = (int) $minimo;
+                }
             }
 
             $productos[] = [
@@ -272,10 +319,10 @@ class MenuTactilController extends Controller
                 'imagen_sizes' => $imagenSizes,
                 'disponible_hoy' => $disponibleHoy,
                 'dias_disponibles' => $diasDisponibles,
-                // 🔥 NUEVOS CAMPOS
                 'tiene_opciones' => $tieneOpciones,
                 'tiene_composicion' => $tieneComposicion,
                 'tipo_producto' => $tipoProducto,
+                'horneados_disponibles' => $horneadosDisponibles, // 🔥 NUEVO
             ];
         }
 

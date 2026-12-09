@@ -12,6 +12,8 @@ use App\Http\Controllers\Operacion\Produccion\CronogramaController;
 use App\Http\Controllers\Operacion\Pedidos\HoraLimiteController;
 use App\Http\Controllers\Gestion\Banco\BancoGanaderoWebhookController;
 use App\Http\Controllers\Gestion\Menu\Notificaciones\NotificacionController;
+use App\Http\Controllers\Gestion\Inventario\ProductoHorneadoController;
+
 // ============================================================
 // APIS INTERNAS (con sesión)
 // ============================================================
@@ -43,7 +45,12 @@ Route::middleware(['web', 'auth.operador'])->group(function () {
         Route::get('/stock/{idProducto}', [App\Http\Controllers\Gestion\Inventario\InventarioActualController::class, 'getStockProducto']);
         Route::get('/movimientos/{idProducto}', [App\Http\Controllers\Gestion\Inventario\InventarioActualController::class, 'getMovimientosProducto']);
     });
-    
+
+    // ==================== PRODUCTOS HORNEADOS ====================
+    Route::get('/productos-horneados/stock/{idProductoVendible}', [ProductoHorneadoController::class, 'getStock']);
+    Route::get('/productos-horneados/buscar', [ProductoHorneadoController::class, 'buscarProductos']);
+    Route::get('/productos-horneados/stock-lista', [ProductoHorneadoController::class, 'apiStock']);
+    Route::get('/productos-horneados/historial-lista', [ProductoHorneadoController::class, 'apiHistorial']);
     // ==================== REPORTE INVENTARIO ====================
     Route::get('/inventario/reporte-movimientos', [App\Http\Controllers\Gestion\Inventario\ReporteInventarioController::class, 'getMovimientos']);
     

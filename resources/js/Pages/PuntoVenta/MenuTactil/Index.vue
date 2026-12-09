@@ -5,6 +5,8 @@ import { ref, inject, onMounted, watch } from 'vue'
 import NavBarTactil from '../Components/NavBarTactil.vue'
 import axios from 'axios'
 import ModalCambioProducto from './ModalCambioProducto.vue'
+// 🔥 IMPORTAMOS EL MODAL
+import ModalProductosCocidos from './Components/ModalProductosCocidos.vue'
 
 defineOptions({ layout: AppLayout })
 
@@ -22,6 +24,8 @@ const props = defineProps({
 })
 
 const loading = ref(false)
+// 🔥 VARIABLE PARA CONTROLAR EL MODAL
+const modalProductosCocidosVisible = ref(false)
 
 const mostrarModalCambio = ref(false)
 const comboSeleccionado = ref(null)
@@ -140,6 +144,7 @@ defineExpose({
     <div class="min-h-screen bg-gray-100">
         <div class="max-w-7xl mx-auto p-3 sm:p-4">
             
+            <!-- 🔥 AGREGAMOS EL EVENTO -->
             <NavBarTactil 
                 :comisionista="comisionista || 'Sin comisionista'"
                 :ruta="ruta"
@@ -148,6 +153,7 @@ defineExpose({
                 :modo-mesa="modoMesa"
                 :mesa-id="mesaId"
                 :venta-id="ventaId"
+                @abrirProductosCocidos="modalProductosCocidosVisible = true"
             />
 
             <h1 class="text-xl sm:text-2xl font-bold text-primary-800 mb-4 sm:mb-6 text-center">{{ titulo }}</h1>
@@ -199,6 +205,10 @@ defineExpose({
                     <span class="text-gray-700">Cargando...</span>
                 </div>
             </div>
+
+            <!-- 🔥 ACÁ AGREGAMOS EL MODAL AL FINAL -->
+            <ModalProductosCocidos v-model:visible="modalProductosCocidosVisible" />
+
         </div>
     </div>
 </template>

@@ -4,6 +4,8 @@ import { ref, computed, inject, onMounted } from 'vue'
 import axios from 'axios'
 import NavBarTactil from '../Components/NavBarTactil.vue'
 import ModalCambioProducto from './ModalCambioProducto.vue'
+// 🔥 IMPORTAMOS EL MODAL
+import ModalProductosCocidos from './Components/ModalProductosCocidos.vue'
 
 defineOptions({ layout: AppLayout })
 
@@ -18,6 +20,8 @@ const props = defineProps({
 
 const loading = ref(false)
 const carrito = ref([])
+// 🔥 VARIABLE PARA CONTROLAR EL MODAL
+const modalProductosCocidosVisible = ref(false)
 
 // Modal principal
 const modalVisible = ref(false)
@@ -39,7 +43,6 @@ const totalModal = computed(() => (cantidad.value * precioUnitario.value).toFixe
 const totalCarrito = computed(() => carrito.value.reduce((sum, item) => sum + (item.precio * item.cantidad), 0).toFixed(2))
 const totalItems = computed(() => carrito.value.reduce((sum, item) => sum + item.cantidad, 0))
 
-// 🔥 Etiqueta dinámica para el botón de personalizar
 const etiquetaPersonalizar = computed(() => {
     if (tipoProductoActual.value === 'pack') return 'Personalizar pack'
     if (tipoProductoActual.value === 'combo') return 'Personalizar combo'
@@ -47,7 +50,6 @@ const etiquetaPersonalizar = computed(() => {
     return 'Personalizar'
 })
 
-// Cargar carrito
 const cargarCarrito = async () => {
     try {
         const response = await axios.get('/api/venta-tactil/carrito')
@@ -67,10 +69,8 @@ const cargarCarrito = async () => {
     }
 }
 
-// 🔥 VERIFICAR OPCIONES (UNIVERSAL)
 const verificarOpcionesProducto = async (producto) => {
     try {
-        // Usar el endpoint correcto
         const response = await axios.get(`/venta-tactil/combo/${producto.id}`)
         console.log('📡 Respuesta de opciones:', response.data)
         
@@ -94,7 +94,6 @@ const verificarOpcionesProducto = async (producto) => {
     }
 }
 
-// 🔥 Cargar opciones del producto
 const cargarOpcionesProducto = async (idProducto) => {
     try {
         const response = await axios.get(`/venta-tactil/combo/${idProducto}`)
@@ -131,26 +130,6 @@ const cargarOpcionesProducto = async (idProducto) => {
     }
 }
 
-// 🔥 Cargar detalles completos del producto
-const cargarDetallesProducto = async (idProducto) => {
-    try {
-        const response = await axios.get(`/venta-tactil/combo/${idProducto}`)
-        if (response.data.success) {
-            const data = response.data.producto || response.data
-            return {
-                composicion: data.composicion || [],
-                opciones: data.opciones || [],
-                tipo: data.tipo || 'normal'
-            }
-        }
-        return null
-    } catch (error) {
-        console.error('Error cargando detalles:', error)
-        return null
-    }
-}
-
-// 🔥 Preparar opciones agrupadas (con composición)
 const prepararOpcionesAgrupadas = (productoCompleto) => {
     if (!productoCompleto) return []
     
@@ -198,24 +177,17 @@ const prepararOpcionesAgrupadas = (productoCompleto) => {
     return Object.values(grupos)
 }
 
-// Obtener día actual en español
 const obtenerDiaActual = () => {
     const dias = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
     return dias[new Date().getDay()]
 }
 
-// 🔥 ABRIR MODAL
 const abrirModal = async (producto) => {
     if (!producto?.id) {
         toast?.error('Error', 'Producto inválido')
         return
     }
     
-    console.log('🔍 Abriendo modal para:', producto.nombre, 'ID:', producto.id)
-    console.log('📊 tiene_opciones:', producto.tiene_opciones)
-    console.log('📊 tipo_producto:', producto.tipo_producto)
-    
-    // Verificar disponibilidad
     if (producto.disponible_hoy === false) {
         const diaActual = obtenerDiaActual()
         const diasDisponibles = producto.dias_disponibles || 'ningún día configurado'
@@ -226,13 +198,20 @@ const abrirModal = async (producto) => {
         )
         return
     }
+
+    if (producto.horneados_disponibles !== null && producto.horneados_disponibles !== undefined && producto.horneados_disponibles <= 0) {
+        toast?.error(
+            'Sin stock',
+            `No hay ${producto.nombre} horneadas disponibles en este momento.`
+        )
+        return
+    }
     
     productoSeleccionado.value = producto
     cantidad.value = 1
     precioUnitario.value = producto.precio_real
     tipoPrecio.value = producto.tipo_precio || 'default'
     
-    // 🔥 USAR LOS DATOS DEL BACKEND (más rápido)
     if (producto.tiene_opciones !== undefined) {
         tieneOpcionesCambio.value = producto.tiene_opciones
         tipoProductoActual.value = producto.tipo_producto || 'normal'
@@ -246,11 +225,6 @@ const abrirModal = async (producto) => {
         tieneOpcionesCambio.value = tieneOpciones
     }
     
-    console.log('✅ Resultado:', {
-        tieneOpcionesCambio: tieneOpcionesCambio.value,
-        tipoProductoActual: tipoProductoActual.value
-    })
-    
     modalVisible.value = true
 }
 
@@ -263,7 +237,6 @@ const cerrarModal = () => {
     }, 200)
 }
 
-// 🔥 ABRIR PERSONALIZACIÓN (UNIVERSAL)
 const abrirPersonalizacionProducto = async () => {
     comboActual.value = productoSeleccionado.value
     cantidadCombos.value = cantidad.value
@@ -306,9 +279,6 @@ const abrirPersonalizacionProducto = async () => {
         }
         
         opcionesAgrupadas.value = prepararOpcionesAgrupadas(productoCompleto)
-        
-        console.log('📦 comboActual:', comboActual.value)
-        console.log('📦 opcionesAgrupadas:', opcionesAgrupadas.value)
     } else {
         opcionesAgrupadas.value = await cargarOpcionesProducto(productoSeleccionado.value.id)
     }
@@ -322,7 +292,6 @@ const abrirPersonalizacionProducto = async () => {
     modalPersonalizarVisible.value = true
 }
 
-// Agregar producto con opciones POR DEFECTO
 const agregarProductoDefault = async () => {
     if (cantidad.value < 1) {
         toast?.warning('Cantidad inválida', 'La cantidad debe ser al menos 1')
@@ -360,7 +329,6 @@ const agregarProductoDefault = async () => {
     }
 }
 
-// Agregar productos personalizados al carrito
 const agregarProductosPersonalizados = async (personalizaciones) => {
     loading.value = true
     try {
@@ -388,7 +356,6 @@ const agregarProductosPersonalizados = async (personalizaciones) => {
     }
 }
 
-// Agregar producto simple al carrito
 const agregarProductoSimpleAlCarrito = async () => {
     if (cantidad.value < 1) {
         toast?.warning('Cantidad inválida', 'La cantidad debe ser al menos 1')
@@ -444,6 +411,7 @@ onMounted(() => cargarCarrito())
                 :ruta="ruta"
                 :mostrar-ruta="true"
                 :mostrar-cancelar="true"
+                @abrirProductosCocidos="modalProductosCocidosVisible = true"
             />
 
             <!-- Categoría con imagen -->
@@ -464,15 +432,26 @@ onMounted(() => cargarCarrito())
                     v-for="prod in productos" 
                     :key="prod.id"
                     @click="abrirModal(prod)"
-                    class="bg-white rounded-lg shadow-sm hover:shadow-md transition cursor-pointer overflow-hidden border border-gray-100 relative"
+                    class="bg-white rounded-lg shadow-sm hover:shadow-md transition cursor-pointer border border-gray-100 relative overflow-visible"
                     :class="{ 'opacity-60 grayscale cursor-not-allowed': !prod.disponible_hoy }"
                 >
-                    <!-- Badge de No disponible -->
+                    <div v-if="prod.horneados_disponibles !== null && prod.horneados_disponibles !== undefined" class="absolute -top-2 -right-2 z-20">
+                        <span 
+                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border shadow-sm"
+                            :class="prod.horneados_disponibles > 0 
+                                ? 'bg-orange-100 text-orange-700 border-orange-300' 
+                                : 'bg-red-100 text-red-700 border-red-300'"
+                        >
+                            <i class="fas fa-fire-burner text-[9px]"></i>
+                            {{ prod.horneados_disponibles }}
+                        </span>
+                    </div>
+
                     <div v-if="!prod.disponible_hoy" class="absolute top-0 right-0 bg-red-500 text-white text-[8px] px-2 py-0.5 rounded-bl-lg font-medium z-10">
                         No disponible
                     </div>
                     
-                    <div class="h-20 bg-gradient-to-br from-primary-50 to-secondary-50 flex items-center justify-center overflow-hidden">
+                    <div class="h-20 bg-gradient-to-br from-primary-50 to-secondary-50 flex items-center justify-center overflow-hidden rounded-t-lg">
                         <img 
                             v-if="prod.imagen_url" 
                             :src="prod.imagen_url" 
@@ -529,13 +508,11 @@ onMounted(() => cargarCarrito())
                     </div>
                     
                     <div class="p-4">
-                        <!-- Precio -->
                         <div class="text-center mb-3">
                             <span class="text-2xl font-bold text-primary-700">{{ Number(precioUnitario).toFixed(2) }}</span>
                             <span class="text-gray-400 text-xs ml-0.5">Bs c/u</span>
                         </div>
                         
-                        <!-- Cantidad -->
                         <div class="flex items-center justify-center gap-3 mb-4">
                             <button @click="decrementarCantidad" class="w-8 h-8 rounded-full bg-primary-100 text-primary-700 font-bold hover:bg-primary-200">-</button>
                             <input 
@@ -549,15 +526,12 @@ onMounted(() => cargarCarrito())
                             <button @click="incrementarCantidad" class="w-8 h-8 rounded-full bg-primary-100 text-primary-700 font-bold hover:bg-primary-200">+</button>
                         </div>
                         
-                        <!-- Total -->
                         <div class="bg-secondary-50 rounded-lg p-2 mb-4 text-center">
                             <p class="text-[10px] text-secondary-700">Total</p>
                             <p class="text-lg font-bold text-primary-700">{{ totalModal }} Bs</p>
                         </div>
                         
-                        <!-- Botones acción -->
                         <div class="flex flex-col gap-2">
-                            <!-- 🔥 Botón Personalizar (UNIVERSAL) -->
                             <button 
                                 v-if="tieneOpcionesCambio"
                                 @click="abrirPersonalizacionProducto" 
@@ -568,7 +542,6 @@ onMounted(() => cargarCarrito())
                                 {{ etiquetaPersonalizar }}
                             </button>
                             
-                            <!-- Botón AGREGAR para productos con opciones -->
                             <button 
                                 v-if="tieneOpcionesCambio"
                                 @click="agregarProductoDefault" 
@@ -580,7 +553,6 @@ onMounted(() => cargarCarrito())
                                 {{ loading ? '' : `Agregar al carrito (${cantidad})` }}
                             </button>
                             
-                            <!-- Botón AGREGAR para productos sin opciones -->
                             <button 
                                 v-if="!tieneOpcionesCambio"
                                 @click="agregarProductoSimpleAlCarrito" 
@@ -600,7 +572,7 @@ onMounted(() => cargarCarrito())
                 </div>
             </div>
 
-            <!-- 🔥 Modal de Personalización Universal -->
+            <!-- Modal de Personalización Universal -->
             <ModalCambioProducto
                 v-model:visible="modalPersonalizarVisible"
                 :producto="comboActual"
@@ -623,6 +595,10 @@ onMounted(() => cargarCarrito())
                     </div>
                 </div>
             </div>
+
+            <!-- 🔥 ACÁ ESTÁ EL MODAL: justo al final, antes de cerrar el div principal -->
+            <ModalProductosCocidos v-model:visible="modalProductosCocidosVisible" />
+
         </div>
     </div>
 </template>

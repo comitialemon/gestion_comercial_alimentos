@@ -503,6 +503,57 @@ class PagoVentaController extends Controller
     }
 
     /**
+     * 🔥 Descuenta del sub-inventario de productos horneados.
+     * Acepta array o Collection. Usa lock + transacción del servicio.
+     * Si el stock horneado no alcanza → lanza excepción y se revierte la venta.
+     */
+    private function descontarHorneadosDeVenta($ventaId, $productosADescontar): void
+    {
+        $clienteId  = (int) session('cliente_id');
+        $sucursalId = (int) session('cliente_sucursal_id');
+        $operadorId = (int) session('operador_id');
+
+        // Normalizar: acepta array o Collection
+        if ($productosADescontar instanceof \Illuminate\Support\Collection) {
+            $productosADescontar = $productosADescontar->toArray();
+        }
+        if (!is_array($productosADescontar) || empty($productosADescontar)) {
+            return;
+        }
+
+        // Solo descontar los que tienen fila de stock horneado en esta sucursal
+        $conStock = \App\Models\Gestion\Inventario\ProductoHorneadoStock::where('IdCliente', $clienteId)
+            ->where('IdSucursal', $sucursalId)
+            ->whereIn('IdProductoVendible', array_keys($productosADescontar))
+            ->pluck('IdProductoVendible')
+            ->map(fn($v) => (int) $v)
+            ->all();
+
+        if (empty($conStock)) {
+            return;
+        }
+
+        $aDescontar = [];
+        foreach ($productosADescontar as $idProducto => $cantidad) {
+            if (in_array((int) $idProducto, $conStock, true)) {
+                $aDescontar[$idProducto] = $cantidad;
+            }
+        }
+
+        if (empty($aDescontar)) {
+            return;
+        }
+
+        app(\App\Services\Inventario\HorneadoService::class)->descontarPorVenta(
+            $clienteId,
+            $sucursalId,
+            $aDescontar,
+            (int) $ventaId,
+            $operadorId,
+            'Venta'
+        );
+    }
+    /**
      * Registrar salida de inventario
      */
     private function registrarSalidaInventario($ventaId, $fechaCorregida = null)
@@ -733,7 +784,9 @@ class PagoVentaController extends Controller
                 'costo_total' => $costoTotal,
             ]);
         }
-        
+
+        $this->descontarHorneadosDeVenta($ventaId, $productosADescontar);
+
         Log::info('✅ Inventario actualizado para venta ' . $ventaId, [
             'total_productos_descontados' => count($productosADescontar),
             'fecha' => $fechaVenta,
@@ -1480,4 +1533,5 @@ class PagoVentaController extends Controller
             'mensaje' => 'No se encontró identificador SIN NOMBRE'
         ]);
     }
+    
 }
