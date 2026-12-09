@@ -14,24 +14,37 @@ class MenuTactilController extends Controller
     public function index()
     {
         $ventaId = session('venta_tactil_id');
-        
+        $modoMesa = session('venta_tactil_modo') === 'mesa';
+
         if (!$ventaId) {
+            if ($modoMesa) {
+                session()->forget('venta_tactil_modo');
+                session()->forget('venta_tactil_mesa_id');
+                return redirect()->route('mesas.index')
+                    ->with('info', 'Selecciona una mesa para iniciar una venta');
+            }
             return redirect()->route('venta-tactil.nueva')
                 ->with('warning', 'Debes iniciar una venta primero');
         }
-        
+
         $venta = DB::connection('mysql_gestion_comercial_alimentos')
             ->table('impuestos_ventas')
             ->where('IdVentas', $ventaId)
             ->where('ActivoInactivo', 0)
             ->first();
-            
+
         if (!$venta) {
             session()->forget('venta_tactil_id');
+            if ($modoMesa) {
+                session()->forget('venta_tactil_modo');
+                session()->forget('venta_tactil_mesa_id');
+                return redirect()->route('mesas.index')
+                    ->with('info', 'Selecciona una mesa para iniciar una venta');
+            }
             return redirect()->route('venta-tactil.nueva')
                 ->with('warning', 'La venta anterior fue finalizada. Inicia una nueva.');
         }
-        
+
         $comisionistaNombre = null;
         $comisionistaId = session('venta_tactil_comisionista_id');
         if ($comisionistaId) {
@@ -42,7 +55,7 @@ class MenuTactilController extends Controller
                 ->first();
             $comisionistaNombre = $comisionista ? $comisionista->Nombre : null;
         }
-        
+
         $categorias = CategoriaProducto::porContexto()
             ->whereNull('id_padre')
             ->where('activo', 1)
@@ -52,9 +65,7 @@ class MenuTactilController extends Controller
             ->map(function($categoria) {
                 if ($categoria->imagenPrincipal) {
                     $img = $categoria->imagenPrincipal;
-                    // 🔥 Mantener imagen_url para compatibilidad
                     $categoria->imagen_url = $img->url_medium;
-                    // 🔥 Agregar srcset y sizes para responsive
                     $categoria->imagen_srcset = implode(', ', [
                         $img->url_thumbnail . ' 150w',
                         $img->url_medium . ' 600w',
@@ -73,7 +84,10 @@ class MenuTactilController extends Controller
             'categorias' => $categorias,
             'ruta' => [],
             'titulo' => 'Menú Principal',
-            'comisionista' => $comisionistaNombre
+            'comisionista' => $comisionistaNombre,
+            'modoMesa' => $modoMesa,
+            'mesaId' => session('venta_tactil_mesa_id'),
+            'ventaId' => $ventaId,                        // 🔥 NUEVO
         ]);
     }
 

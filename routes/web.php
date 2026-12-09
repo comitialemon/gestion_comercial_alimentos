@@ -144,6 +144,10 @@ use App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\BilleteraCliente\B
 use App\Http\Controllers\Gestion\Inventario\ReporteProductoBasePorComboController;
 use App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\EnvioGratisController;
 use App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\EnvioController;  
+use App\Http\Controllers\PuntoVenta\MesaController;
+use App\Http\Controllers\PuntoVenta\ComandaController;
+use App\Http\Controllers\PuntoVenta\PedidoMesaController;
+use App\Http\Controllers\PuntoVenta\CajaController;
 
 // ============================================
 // RUTAS PÚBLICAS (Sin autenticación)
@@ -1042,9 +1046,48 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
         Route::get('/categoria/{id}', [MenuTactilController::class, 'verCategoria'])->name('venta-tactil.categoria');
         Route::get('/combo/{id}', [MenuTactilController::class, 'getDetallesCombo']);
         // 🔥 AGREGAR ESTA LÍNEA:
-        Route::get('/producto/{id}/disponibilidad', [MenuTactilController::class, 'verificarDisponibilidad']);  
+        Route::get('/producto/{id}/disponibilidad', [MenuTactilController::class, 'verificarDisponibilidad']);
+    });
+    // 🔥 ADMINISTRAR MESAS
+    Route::prefix('mesas')->name('mesas.')->group(function () {
+
+        // 1. Rutas SIN {id} primero
+        Route::get('/', [MesaController::class, 'index'])->name('index');
+        Route::get('/gestion', [MesaController::class, 'gestion'])->name('gestion');
+        Route::post('/', [MesaController::class, 'store'])->name('store');
+
+        // 2. Zonas (también sin {id} en el primer segmento)
+        Route::post('/zonas', [MesaController::class, 'storeZona'])->name('zonas.store');
+        Route::delete('/zonas/{id}', [MesaController::class, 'destroyZona'])->name('zonas.destroy');
+
+        // 3. Rutas con {id} al final
+        Route::get('/{id}/abrir', [MesaController::class, 'abrir'])->name('abrir');
+        Route::get('/{id}/detalle', [MesaController::class, 'detalle'])->name('detalle');
+        Route::post('/{id}/liberar', [MesaController::class, 'liberar'])->name('liberar');
+        Route::put('/{id}', [MesaController::class, 'update'])->name('update');
+        Route::delete('/{id}', [MesaController::class, 'destroy'])->name('destroy');
+
+        // 🔥 PEDIDO DE MESA (nuevo)
+        Route::get('/{id}/pedido', [PedidoMesaController::class, 'index'])->name('pedido');
+        Route::get('/{id}/agregar', [PedidoMesaController::class, 'agregarProductos'])->name('agregar');
+    });
+    // 🔥 COCINA / COMANDAS
+    // 🔥 COCINA
+    Route::prefix('cocina')->name('cocina.')->group(function () {
+        Route::get('/', [ComandaController::class, 'index'])->name('index');
+        Route::get('/pendientes', [ComandaController::class, 'pendientes'])->name('pendientes');
+        Route::patch('/{id}/estado', [ComandaController::class, 'cambiarEstado'])->name('estado');
     });
 
+    // 🔥 Enviar comanda (desde NavBar del menú táctil en modo mesa)
+    Route::post('/comandas/enviar', [ComandaController::class, 'enviarACocina'])->name('comandas.enviar');
+    
+    // 🔥 CAJA
+    Route::prefix('caja')->name('caja.')->group(function () {
+        Route::get('/historial', [CajaController::class, 'historial'])->name('historial'); // 🔥 NUEVO
+        Route::get('/ventas-por-facturar', [CajaController::class, 'index'])->name('index');
+        Route::post('/ventas/{id}/facturar', [CajaController::class, 'facturar'])->name('facturar');
+    });
     // ============================================================
     // 6. PREFIJO: API
     // ============================================================

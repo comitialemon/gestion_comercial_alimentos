@@ -4,7 +4,7 @@ import { router } from '@inertiajs/vue3'
 import { ref, inject, onMounted, watch } from 'vue'
 import NavBarTactil from '../Components/NavBarTactil.vue'
 import axios from 'axios'
-import ModalCambioProducto from './ModalCambioProducto.vue' // 🔥 IMPORTAR MODAL
+import ModalCambioProducto from './ModalCambioProducto.vue'
 
 defineOptions({ layout: AppLayout })
 
@@ -14,12 +14,15 @@ const props = defineProps({
     categorias: Array,
     ruta: Array,
     titulo: String,
-    comisionista: String
+    comisionista: String,
+    // 🔥 NUEVO
+    modoMesa: { type: Boolean, default: false },
+    mesaId: { type: [Number, String], default: null },
+    ventaId: { type: [Number, String], default: null }
 })
 
 const loading = ref(false)
 
-// 🔥 NUEVO: Variables para el modal
 const mostrarModalCambio = ref(false)
 const comboSeleccionado = ref(null)
 const opcionesParaModal = ref([])
@@ -31,20 +34,14 @@ const irACategoria = (id) => {
     })
 }
 
-// 🔥 NUEVO: Función para abrir el modal de cambio desde un producto
 const abrirModalCambio = async (producto) => {
     try {
         console.log('🔍 Abriendo modal para producto:', producto)
-        
-        // Cargar los detalles completos del combo
         const response = await axios.get(`/venta-tactil/combo/${producto.id}`)
-        
         console.log('📦 Respuesta del servidor:', response.data)
         
         if (response.data.success) {
             const combo = response.data.combo
-            
-            // Preparar las opciones para el modal
             const opcionesModal = prepararOpcionesParaModal(combo)
             
             console.log('✅ Opciones preparadas:', opcionesModal)
@@ -53,32 +50,25 @@ const abrirModalCambio = async (producto) => {
                 cantidad_total: g.cantidad_total 
             })))
             
-            // Abrir el modal
             mostrarModalCambio.value = true
             comboSeleccionado.value = combo
             opcionesParaModal.value = opcionesModal
-            
         } else {
             toast?.error('Error al cargar el combo: ' + response.data.message)
         }
-        
     } catch (error) {
         console.error('❌ Error:', error)
         toast?.error('Error al cargar los detalles del combo')
     }
 }
 
-// 🔥 NUEVO: Función para transformar las opciones al formato del modal
 const prepararOpcionesParaModal = (combo) => {
     if (!combo) return []
     
     const grupos = {}
     
-    // Usar la composición para obtener las cantidades
     combo.composicion?.forEach(item => {
         const idOriginal = item.id_producto
-        
-        // Buscar opciones para este producto
         const opcionesDelProducto = combo.opciones?.filter(
             op => op.id_producto_original === idOriginal
         ) || []
@@ -96,7 +86,6 @@ const prepararOpcionesParaModal = (combo) => {
         }
     })
     
-    // Si no hay opciones, pero hay composición, crear grupos sin opciones
     if (Object.keys(grupos).length === 0 && combo.composicion) {
         combo.composicion.forEach(item => {
             grupos[item.id_producto] = {
@@ -111,49 +100,36 @@ const prepararOpcionesParaModal = (combo) => {
     return Object.values(grupos)
 }
 
-// 🔥 NUEVO: Confirmar personalización
 const confirmarPersonalizacion = (personalizaciones) => {
     console.log('✅ Personalizaciones confirmadas:', personalizaciones)
     console.log('📦 Combo seleccionado:', comboSeleccionado.value)
     
-    // Aquí agregas la lógica para agregar al carrito con las personalizaciones
-    // Por ahora solo mostramos un mensaje
     toast?.success('Combo personalizado agregado al carrito')
     
-    // Cerrar el modal
     mostrarModalCambio.value = false
     comboSeleccionado.value = null
     opcionesParaModal.value = []
 }
 
-// 🔥 NUEVO: Cerrar modal
 const cerrarModalCambio = () => {
     mostrarModalCambio.value = false
     comboSeleccionado.value = null
     opcionesParaModal.value = []
 }
 
-// 🔥 NUEVO: Escuchar evento de clic en producto (desde el componente Productos)
-// Si usas el componente Productos, escucha el evento
 const handleProductoClick = (producto) => {
-    // Verificar si el producto es un combo (tiene composición)
-    // O puedes verificar si tiene opciones de cambio
     if (producto.es_combo || producto.tiene_opciones) {
         abrirModalCambio(producto)
     } else {
-        // Agregar directamente al carrito
         agregarAlCarritoDirecto(producto)
     }
 }
 
-// Función para agregar directamente al carrito (producto simple)
 const agregarAlCarritoDirecto = (producto) => {
     console.log('🛒 Agregando producto simple:', producto)
-    // Aquí va tu lógica de agregar al carrito
     toast?.success(`${producto.nombre} agregado al carrito`)
 }
 
-// Exponer funciones para que los componentes hijos las usen
 defineExpose({
     abrirModalCambio,
     agregarAlCarritoDirecto
@@ -169,6 +145,9 @@ defineExpose({
                 :ruta="ruta"
                 :mostrar-ruta="true"
                 :mostrar-cancelar="true"
+                :modo-mesa="modoMesa"
+                :mesa-id="mesaId"
+                :venta-id="ventaId"
             />
 
             <h1 class="text-xl sm:text-2xl font-bold text-primary-800 mb-4 sm:mb-6 text-center">{{ titulo }}</h1>
@@ -181,7 +160,6 @@ defineExpose({
                     class="bg-white rounded-xl shadow-md hover:shadow-lg transition-all hover:scale-105 cursor-pointer overflow-hidden border border-gray-100"
                 >
                     <div class="h-28 sm:h-32 bg-gradient-to-br from-primary-50 to-secondary-50 flex items-center justify-center p-2 sm:p-3">
-                        <!-- 🔥 SOLO CAMBIÉ ESTA PARTE 🔥 -->
                         <img 
                             v-if="cat.imagen_url" 
                             :src="cat.imagen_url" 
@@ -206,7 +184,6 @@ defineExpose({
                 <p class="text-lg">No hay categorías disponibles</p>
             </div>
 
-            <!-- 🔥 MODAL DE CAMBIO DE PRODUCTO -->
             <ModalCambioProducto
                 v-model:visible="mostrarModalCambio"
                 :combo="comboSeleccionado"

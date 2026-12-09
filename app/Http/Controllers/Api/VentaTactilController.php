@@ -302,11 +302,16 @@ class VentaTactilController extends Controller
     /**
      * Obtener el carrito actual
      */
+    /**
+     * Obtener el carrito actual (con estado de cocina para modo mesa)
+     */
     public function getCarrito()
     {
         try {
             $ventaId = session('venta_tactil_id');
-            
+            $clienteId = session('cliente_id');
+            $sucursalId = session('cliente_sucursal_id');
+
             if (!$ventaId) {
                 return response()->json([
                     'success' => true,
@@ -315,9 +320,30 @@ class VentaTactilController extends Controller
                 ]);
             }
 
+            $modoMesa = session('venta_tactil_modo') === 'mesa';
+
+            // 🔥 Validar que la venta pertenezca a esta empresa
+            $ventaValida = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('impuestos_ventas')
+                ->where('IdVentas', $ventaId)
+                ->where('IdCliente', $clienteId)
+                ->where('IdClienteSucursal', $sucursalId)
+                ->exists();
+
+            if (!$ventaValida) {
+                return response()->json([
+                    'success' => false,
+                    'error' => 'Venta no válida para esta empresa',
+                    'items' => [],
+                    'total' => 0
+                ], 403);
+            }
+
             $items = DB::connection('mysql_gestion_comercial_alimentos')
                 ->table('impuestos_ventas_detalle as d')
                 ->join('inventario_relacion_ventainventario as p', 'd.idrelacionventainventario', '=', 'p.IdDetalleProducto')
+                ->leftJoin('impuestos_ventas_items_enviados as e', 'e.IdDetalleVenta', '=', 'd.idventasdetalle')
+                ->leftJoin('impuestos_ventas_comandas as c', 'c.IdComanda', '=', 'e.IdComanda')
                 ->where('d.idventas', $ventaId)
                 ->select(
                     'd.idventasdetalle as id',
@@ -326,9 +352,44 @@ class VentaTactilController extends Controller
                     'd.unidades',
                     'd.preciounidades as precio',
                     'd.totalbolivianos as subtotal',
-                    'd.personalizacion'
+                    'd.personalizacion',
+                    'c.Estado as estado_comanda',
+                    'c.IdComanda as numero_comanda'
                 )
-                ->get();
+                ->get()
+                ->map(function ($item) {
+                    $estadoCocina = 'sin_enviar';
+
+                    if ($item->estado_comanda) {
+                        switch ($item->estado_comanda) {
+                            case 'pendiente':
+                            case 'preparando':
+                                $estadoCocina = 'en_cocina';
+                                break;
+                            case 'listo':
+                                $estadoCocina = 'listo';
+                                break;
+                            case 'entregado':
+                                $estadoCocina = 'entregado';
+                                break;
+                            case 'cancelado':
+                                $estadoCocina = 'sin_enviar';
+                                break;
+                        }
+                    }
+
+                    return [
+                        'id' => $item->id,
+                        'id_producto' => $item->id_producto,
+                        'nombre' => $item->nombre,
+                        'unidades' => $item->unidades,
+                        'precio' => $item->precio,
+                        'subtotal' => $item->subtotal,
+                        'personalizacion' => $item->personalizacion,
+                        'estado_cocina' => $estadoCocina,
+                        'numero_comanda' => $item->numero_comanda,
+                    ];
+                });
 
             $total = DB::connection('mysql_gestion_comercial_alimentos')
                 ->table('impuestos_ventas_detalle')
@@ -338,7 +399,8 @@ class VentaTactilController extends Controller
             return response()->json([
                 'success' => true,
                 'items' => $items,
-                'total' => (float) $total
+                'total' => (float) $total,
+                'modo_mesa' => $modoMesa
             ]);
 
         } catch (\Exception $e) {
@@ -479,21 +541,84 @@ class VentaTactilController extends Controller
                 ], 400);
             }
 
+            $clienteId = session('cliente_id');
+            $sucursalId = session('cliente_sucursal_id');
+            $mesaId = session('venta_tactil_mesa_id');
+
+            // 🔥 Validar que la venta pertenezca a esta empresa
+            $ventaValida = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('impuestos_ventas')
+                ->where('IdVentas', $ventaId)
+                ->where('IdCliente', $clienteId)
+                ->where('IdClienteSucursal', $sucursalId)
+                ->exists();
+
+            if (!$ventaValida) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Venta no válida'
+                ], 403);
+            }
+
+            DB::connection('mysql_gestion_comercial_alimentos')->beginTransaction();
+
+            // 🔥 Liberar mesa si era de mesa
+            if ($mesaId) {
+                DB::connection('mysql_gestion_comercial_alimentos')
+                    ->table('impuestos_mesas')
+                    ->where('IdMesa', $mesaId)
+                    ->where('IdCliente', $clienteId)
+                    ->where('IdSucursal', $sucursalId)
+                    ->update([
+                        'Estado' => 'libre',
+                        'IdVentaActiva' => null,
+                    ]);
+            }
+
+            // Borrar detalle
             DB::connection('mysql_gestion_comercial_alimentos')
                 ->table('impuestos_ventas_detalle')
                 ->where('idventas', $ventaId)
                 ->delete();
 
+            // Borrar comandas asociadas (y sus detalles + items enviados)
+            $comandasIds = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('impuestos_ventas_comandas')
+                ->where('IdVentas', $ventaId)
+                ->pluck('IdComanda');
+
+            if ($comandasIds->isNotEmpty()) {
+                DB::connection('mysql_gestion_comercial_alimentos')
+                    ->table('impuestos_ventas_items_enviados')
+                    ->whereIn('IdComanda', $comandasIds)
+                    ->delete();
+
+                DB::connection('mysql_gestion_comercial_alimentos')
+                    ->table('impuestos_ventas_comandas_detalle')
+                    ->whereIn('IdComanda', $comandasIds)
+                    ->delete();
+
+                DB::connection('mysql_gestion_comercial_alimentos')
+                    ->table('impuestos_ventas_comandas')
+                    ->whereIn('IdComanda', $comandasIds)
+                    ->delete();
+            }
+
+            // Borrar venta
             DB::connection('mysql_gestion_comercial_alimentos')
                 ->table('impuestos_ventas')
                 ->where('IdVentas', $ventaId)
                 ->delete();
 
+            DB::connection('mysql_gestion_comercial_alimentos')->commit();
+
             session()->forget([
                 'venta_tactil_id',
                 'venta_tactil_lugar_id',
                 'venta_tactil_comisionista_id',
-                'venta_tactil_comisionista_identificador'
+                'venta_tactil_comisionista_identificador',
+                'venta_tactil_modo',
+                'venta_tactil_mesa_id',
             ]);
 
             return response()->json([
@@ -502,6 +627,7 @@ class VentaTactilController extends Controller
             ]);
 
         } catch (\Exception $e) {
+            DB::connection('mysql_gestion_comercial_alimentos')->rollBack();
             Log::error('Error cancelando venta: ' . $e->getMessage());
             return response()->json([
                 'success' => false,

@@ -262,21 +262,18 @@ const handleClickOutside = (event) => {
 
 // 🔥 MEJORADO: Procesar pago con protección contra duplicados
 const procesarPago = async () => {
-    // 🔥 PROTECCIÓN 1: Evitar clics múltiples
     const ahora = Date.now()
     if (procesando.value || clicProcesado.value) {
         toast?.warning('Procesando', 'La venta ya se está procesando, por favor espera')
         return
     }
     
-    // 🔥 PROTECCIÓN 2: Prevenir clics muy rápidos (menos de 500ms)
     if (ahora - ultimoClickTimestamp.value < 500) {
         console.warn('⏱️ Clic demasiado rápido, ignorando')
         return
     }
     ultimoClickTimestamp.value = ahora
 
-    // 🔥 PROTECCIÓN 3: Validaciones completas
     if (!pagoCorrecto.value) {
         toast?.error('Error', 'El monto total debe ser igual a la deuda')
         return
@@ -301,7 +298,6 @@ const procesarPago = async () => {
         }
     }
     
-    // 🔥 ACTIVAR BLOQUEO ANTES DE CUALQUIER PETICIÓN
     procesando.value = true
     clicProcesado.value = true
     
@@ -337,7 +333,12 @@ const procesarPago = async () => {
             toast?.success('Venta completada', 'Pago registrado correctamente')
             
             setTimeout(() => {
-                router.get(props.tipoVenta === 'tactil' ? '/venta-tactil/nueva' : '/venta-factura/crear')
+                // 🔥 NUEVO: si el backend dice a dónde ir, ir ahí
+                if (response.data.redirect_to) {
+                    router.get(response.data.redirect_to)
+                } else {
+                    router.get(props.tipoVenta === 'tactil' ? '/venta-tactil/nueva' : '/venta-factura/crear')
+                }
             }, 1500)
         } else {
             toast?.error('Error', response.data.message || 'Error al procesar pago')
@@ -385,13 +386,15 @@ const cargarNitPredefinido = async () => {
     
     try {
         const response = await axios.get(`/api/venta/${props.ventaId}/nit-predefinido`)
-        if (response.data.success && response.data.nit && response.data.nit != 0) {
+        
+        // 🔥 Ahora acepta nit = 0 (SIN NOMBRE) siempre que venga id_identificador
+        if (response.data.success && response.data.id_identificador) {
             clienteCompradorSeleccionado.value = {
                 id: response.data.id_identificador,
-                ci: response.data.nit,
+                ci: response.data.nit ?? 0,
                 nombre: response.data.nombre || 'SIN NOMBRE'
             }
-            nitClienteComprador.value = `${response.data.nit} - ${clienteCompradorSeleccionado.value.nombre}`
+            nitClienteComprador.value = `${response.data.nit ?? 0} - ${clienteCompradorSeleccionado.value.nombre}`
         }
     } catch (error) {
         console.error('Error cargando NIT predefinido:', error)

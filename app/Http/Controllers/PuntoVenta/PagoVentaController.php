@@ -283,7 +283,7 @@ class PagoVentaController extends Controller
     public function procesarPagoSinFacturacion(Request $request)
     {
         $inicio = microtime(true);
-        
+
         try {
             $request->validate([
                 'venta_id' => 'required|exists:impuestos_ventas,IdVentas',
@@ -301,97 +301,88 @@ class PagoVentaController extends Controller
             $ventaId = $request->venta_id;
             $idIdentificadorClienteComprador = $request->id_identificador_cliente;
             $identificadoresPorConcepto = $request->identificadores_por_concepto ?? [];
-            
-            // 🔥 OBTENER OPERADOR DIRECTAMENTE DE SESIÓN
             $operadorId = session('operador_id');
-            
-            // 🔥 OBTENER FECHA Y HORA CORRECTA DEL CLIENTE
+
             $fechaHoraCliente = $this->getFechaHoraCliente();
             $fechaCliente = $this->getFechaCliente();
-            
-            // 🔥 OBTENER LA VENTA CON BLOQUEO PESIMISTA
+
+            // 🔥 Detectar si era mesa (antes de limpiar sesión)
+            $eraMesa = session('venta_tactil_modo') === 'mesa';
+
             $venta = DB::connection('mysql_gestion_comercial_alimentos')
                 ->table('impuestos_ventas')
                 ->where('IdVentas', $ventaId)
                 ->lockForUpdate()
                 ->first();
-            
+
             if (!$venta) {
                 throw new \Exception('Venta no encontrada');
             }
-            
-            // 🔥 PROTECCIÓN 1: Verificar si ya fue procesada
+
             if ($venta->ActivoInactivo == 1) {
                 throw new \Exception('Esta venta ya fue procesada anteriormente');
             }
-            
-            // 🔥 PROTECCIÓN 2: Verificar liquidaciones existentes
+
             $existenLiquidaciones = DB::connection('mysql_gestion_comercial_alimentos')
                 ->table('impuestos_ventas_liquidacion')
                 ->where('IdVentas', $ventaId)
                 ->exists();
-            
+
             if ($existenLiquidaciones) {
                 throw new \Exception('Esta venta ya tiene pagos registrados');
             }
-            
-            // 🔥 CORREGIR FECHA DE VENTA SI ES NECESARIO
+
             $fechaVentaActual = $venta->FechaVenta;
             $fechaVentaDate = date('Y-m-d', strtotime($fechaVentaActual));
             $fechaHoy = $fechaCliente;
-            
+
             $fechaVentaFinal = $fechaVentaActual;
             if ($fechaVentaDate !== $fechaHoy) {
                 $horaOriginal = date('H:i:s', strtotime($fechaVentaActual));
                 $fechaVentaFinal = $fechaHoy . ' ' . $horaOriginal;
-                
+
                 Log::info('📅 Fecha de venta corregida', [
                     'venta_id' => $ventaId,
                     'fecha_original' => $fechaVentaActual,
                     'fecha_corregida' => $fechaVentaFinal
                 ]);
             }
-            
-            // Obtener conceptos
+
             $conceptos = VentaLiquidacionConcepto::porContexto()
                 ->activos()
                 ->get()
                 ->keyBy('IdConceptoLiquidacion');
-            
+
             Log::info('=== PROCESANDO PAGO ===', [
                 'venta_id' => $ventaId,
                 'operador_id' => $operadorId,
                 'fecha_cliente' => $fechaHoraCliente,
                 'ip' => $request->ip()
             ]);
-            
-            // =============================================
+
             // 1. INSERTAR LIQUIDACIONES
-            // =============================================
             foreach ($request->montos as $conceptoId => $monto) {
                 $monto = floatval($monto);
                 if ($monto <= 0) continue;
-                
+
                 $concepto = $conceptos->get($conceptoId);
                 if (!$concepto) {
                     throw new \Exception("Concepto no encontrado: {$conceptoId}");
                 }
-                
+
                 $idIdentificadorUsar = null;
-                
+
                 if ($concepto->requiere_identificador) {
                     $idIdentificadorUsar = $identificadoresPorConcepto[$conceptoId] ?? null;
                     if (!$idIdentificadorUsar) {
                         throw new \Exception("El concepto '{$concepto->Concepto}' requiere seleccionar un cliente");
                     }
-                } 
-                elseif ($concepto->usa_identificador_factura) {
+                } elseif ($concepto->usa_identificador_factura) {
                     $idIdentificadorUsar = $idIdentificadorClienteComprador;
-                }
-                else {
+                } else {
                     $idIdentificadorUsar = $this->getIdIdentificadorOperador();
                 }
-                
+
                 DB::connection('mysql_gestion_comercial_alimentos')
                     ->table('impuestos_ventas_liquidacion')
                     ->insert([
@@ -403,14 +394,9 @@ class PagoVentaController extends Controller
                     ]);
             }
 
-            // =============================================
             // 2. GENERAR TICKET DIA Y NUMERO FACTURA
-            // =============================================
-            
-            // 🔥 Generar TicketDia (con caché)
             $ticketDia = $this->generarTicketDia($clienteId, $sucursalId, $fechaCliente);
 
-            // 🔥 Generar NumeroFactura con lock
             $ultimoNumeroFactura = DB::connection('mysql_gestion_comercial_alimentos')
                 ->table('impuestos_ventas')
                 ->where('IdCliente', $clienteId)
@@ -420,9 +406,7 @@ class PagoVentaController extends Controller
 
             $nuevoNumeroFactura = ($ultimoNumeroFactura ?? 0) + 1;
 
-            // =============================================
             // 3. ACTUALIZAR VENTA
-            // =============================================
             DB::connection('mysql_gestion_comercial_alimentos')
                 ->table('impuestos_ventas')
                 ->where('IdVentas', $ventaId)
@@ -438,12 +422,24 @@ class PagoVentaController extends Controller
                     'Observacion' => $request->observacion ?? '',
                 ]);
 
-            // Registrar salida de inventario con fecha correcta
             $this->registrarSalidaInventario($ventaId, $fechaCliente);
+
+            // 🔥 LIBERAR MESA
+            $mesaId = session('venta_tactil_mesa_id');
+            if ($mesaId) {
+                DB::connection('mysql_gestion_comercial_alimentos')
+                    ->table('impuestos_mesas')
+                    ->where('IdMesa', $mesaId)
+                    ->update([
+                        'Estado' => 'libre',
+                        'IdVentaActiva' => null,
+                    ]);
+
+                Log::info('🍽️ Mesa liberada', ['mesa_id' => $mesaId]);
+            }
 
             DB::commit();
 
-            // 🔥 LOG DE AUDITORÍA
             $tiempo = round((microtime(true) - $inicio) * 1000, 2);
             Log::info('✅ Venta procesada exitosamente', [
                 'venta_id' => $ventaId,
@@ -462,16 +458,19 @@ class PagoVentaController extends Controller
                 session()->forget('venta_tactil_lugar_id');
                 session()->forget('venta_tactil_comisionista_id');
                 session()->forget('venta_tactil_comisionista_identificador');
+                session()->forget('venta_tactil_modo');
+                session()->forget('venta_tactil_mesa_id');
             } else {
                 session()->forget('venta_actual_id');
             }
 
             return response()->json([
-                'success' => true, 
+                'success' => true,
                 'message' => 'Venta completada',
                 'ticket_dia' => $ticketDia,
                 'numero_factura' => $nuevoNumeroFactura,
                 'pdf_url' => route('ventas.factura-pdf', $ventaId),
+                'redirect_to' => $eraMesa ? route('mesas.index') : null,  // 🔥 NUEVO
             ]);
 
         } catch (\Exception $e) {
@@ -482,7 +481,7 @@ class PagoVentaController extends Controller
                 'trace' => $e->getTraceAsString()
             ]);
             return response()->json([
-                'success' => false, 
+                'success' => false,
                 'message' => $e->getMessage()
             ], 500);
         }
@@ -1242,7 +1241,7 @@ class PagoVentaController extends Controller
     public function store(Request $request)
     {
         $inicio = microtime(true);
-        
+
         $request->validate([
             'venta_id' => 'required|exists:impuestos_ventas,IdVentas',
             'nit' => 'required|string',
@@ -1252,64 +1251,57 @@ class PagoVentaController extends Controller
             'monto_total' => 'required|numeric',
             'observacion' => 'nullable|string|max:200',
         ]);
-        
+
         try {
             $clienteId = session('cliente_id');
             $sucursalId = session('cliente_sucursal_id');
             $ventaId = $request->venta_id;
-            
-            // 🔥 OBTENER OPERADOR DIRECTAMENTE DE SESIÓN
             $operadorId = session('operador_id');
-            
+
             $fechaHoraCliente = $this->getFechaHoraCliente();
             $fechaCliente = $this->getFechaCliente();
-            
-            // 🔥 OBTENER VENTA CON BLOQUEO
+
             $venta = DB::connection('mysql_gestion_comercial_alimentos')
                 ->table('impuestos_ventas')
                 ->where('IdVentas', $ventaId)
                 ->lockForUpdate()
                 ->first();
-            
+
             if (!$venta) {
                 throw new \Exception('Venta no encontrada');
             }
-            
-            // 🔥 PROTECCIÓN: Verificar si ya fue procesada
+
             if ($venta->ActivoInactivo == 1) {
                 throw new \Exception('Esta venta ya fue procesada anteriormente');
             }
-            
-            // 🔥 PROTECCIÓN: Verificar liquidaciones existentes
+
             $existenLiquidaciones = DB::connection('mysql_gestion_comercial_alimentos')
                 ->table('impuestos_ventas_liquidacion')
                 ->where('IdVentas', $ventaId)
                 ->exists();
-            
+
             if ($existenLiquidaciones) {
                 throw new \Exception('Esta venta ya tiene pagos registrados');
             }
-            
+
             $fechaVentaActual = $venta->FechaVenta;
             $fechaVentaDate = date('Y-m-d', strtotime($fechaVentaActual));
             $fechaHoy = $fechaCliente;
-            
+
             $fechaVentaFinal = $fechaVentaActual;
             if ($fechaVentaDate !== $fechaHoy) {
                 $horaOriginal = date('H:i:s', strtotime($fechaVentaActual));
                 $fechaVentaFinal = $fechaHoy . ' ' . $horaOriginal;
-                
+
                 Log::info('📅 Fecha de venta corregida en store()', [
                     'venta_id' => $ventaId,
                     'fecha_original' => $fechaVentaActual,
                     'fecha_corregida' => $fechaVentaFinal
                 ]);
             }
-            
-            // 🔥 Generar TicketDia con caché
+
             $ticketDia = $this->generarTicketDia($clienteId, $sucursalId, $fechaCliente);
-            
-            // ✅ Actualizar venta
+
             DB::connection('mysql_gestion_comercial_alimentos')
                 ->table('impuestos_ventas')
                 ->where('IdVentas', $ventaId)
@@ -1322,11 +1314,29 @@ class PagoVentaController extends Controller
                     'TicketDia' => $ticketDia,
                     'Observacion' => $request->observacion ?? '',
                 ]);
-            
+
             $this->registrarSalidaInventario($ventaId, $fechaCliente);
-            
+
+            // 🔥🔥🔥 NUEVO: LIBERAR MESA SI LA VENTA ERA DE MESA 🔥🔥🔥
+            $mesaId = session('venta_tactil_mesa_id');
+            if ($mesaId) {
+                DB::connection('mysql_gestion_comercial_alimentos')
+                    ->table('impuestos_mesas')
+                    ->where('IdMesa', $mesaId)
+                    ->update([
+                        'Estado' => 'libre',
+                        'IdVentaActiva' => null,
+                    ]);
+
+                Log::info('🍽️ Mesa liberada (store)', ['mesa_id' => $mesaId]);
+            }
+            // 🔥🔥🔥 FIN NUEVO 🔥🔥🔥
+
             session()->forget('venta_actual_id');
-            
+            // 🔥 NUEVO: limpiar sesión de mesa
+            session()->forget('venta_tactil_modo');
+            session()->forget('venta_tactil_mesa_id');
+
             $tiempo = round((microtime(true) - $inicio) * 1000, 2);
             Log::info('✅ Venta con facturación procesada', [
                 'venta_id' => $ventaId,
@@ -1334,9 +1344,9 @@ class PagoVentaController extends Controller
                 'operador_id' => $operadorId,
                 'tiempo_ms' => $tiempo
             ]);
-            
+
             return redirect()->route('oficial.index')->with('success', '✅ Venta procesada exitosamente. Ticket #' . $ticketDia);
-            
+
         } catch (\Exception $e) {
             Log::error('Error en store: ' . $e->getMessage());
             Log::error('Stack trace: ' . $e->getTraceAsString());
@@ -1360,17 +1370,32 @@ class PagoVentaController extends Controller
 
     /**
      * Obtener NIT predefinido para una venta (comisionista o cliente)
+     * 🔥 Para mesa → siempre devuelve SIN NOMBRE
      */
     public function getNitPredefinido($ventaId)
     {
         try {
+            $clienteId = session('cliente_id');
+            $sucursalId = session('cliente_sucursal_id');
+
             $venta = DB::connection('mysql_gestion_comercial_alimentos')
                 ->table('impuestos_ventas')
                 ->where('IdVentas', $ventaId)
+                ->where('IdCliente', $clienteId)
+                ->where('IdClienteSucursal', $sucursalId)
                 ->first();
             
             if (!$venta) {
                 return response()->json(['success' => false, 'message' => 'Venta no encontrada']);
+            }
+
+            // 🔥 Si es venta de mesa → siempre SIN NOMBRE
+            $esMesa = ($venta->IdComisionista == 0) || 
+                    (session('venta_tactil_modo') === 'mesa') ||
+                    str_starts_with($venta->LugarVenta ?? '', 'Mesa');
+
+            if ($esMesa) {
+                return $this->respuestaSinNombre('Venta de mesa, se usa SIN NOMBRE');
             }
             
             $clienteNit = session('cliente_nit');
@@ -1385,13 +1410,7 @@ class PagoVentaController extends Controller
             }
             
             if ($comisionista && $clienteNit && $comisionista->CI_NIT == $clienteNit) {
-                return response()->json([
-                    'success' => true,
-                    'nit' => 0,
-                    'nombre' => 'SIN NIT',
-                    'id_identificador' => null,
-                    'mensaje' => 'El comisionista tiene el NIT de la empresa, se usará SIN NIT'
-                ]);
+                return $this->respuestaSinNombre('El comisionista tiene el NIT de la empresa');
             }
             
             if ($comisionista && $comisionista->CI_NIT != 0) {
@@ -1421,13 +1440,8 @@ class PagoVentaController extends Controller
                 }
             }
             
-            return response()->json([
-                'success' => true,
-                'nit' => null,
-                'nombre' => null,
-                'id_identificador' => null,
-                'mensaje' => 'Sin NIT predefinido'
-            ]);
+            // Fallback: si no hay nada, devolver SIN NOMBRE en vez de null
+            return $this->respuestaSinNombre('Sin NIT predefinido, se usa SIN NOMBRE');
             
         } catch (\Exception $e) {
             Log::error('Error getNitPredefinido: ' . $e->getMessage());
@@ -1436,5 +1450,34 @@ class PagoVentaController extends Controller
                 'message' => $e->getMessage()
             ], 500);
         }
+    }
+
+    /**
+     * 🔥 Helper: devolver el identificador SIN NOMBRE (CI_NIT = 0)
+     */
+    private function respuestaSinNombre($mensaje)
+    {
+        $sinNombre = DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('todos_identificador')
+            ->where('CI_NIT', 0)
+            ->first();
+
+        if ($sinNombre) {
+            return response()->json([
+                'success' => true,
+                'nit' => 0,
+                'nombre' => $sinNombre->Nombre ?: 'SIN NOMBRE',
+                'id_identificador' => $sinNombre->IdIdentificador,
+                'mensaje' => $mensaje
+            ]);
+        }
+
+        return response()->json([
+            'success' => true,
+            'nit' => null,
+            'nombre' => null,
+            'id_identificador' => null,
+            'mensaje' => 'No se encontró identificador SIN NOMBRE'
+        ]);
     }
 }
