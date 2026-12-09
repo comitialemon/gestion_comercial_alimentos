@@ -12,8 +12,9 @@ class MesaZona extends Model
     protected $primaryKey = 'IdZona';
     public $timestamps = true;
 
-    const CREATED_AT = 'CreatedAt';
-    const UPDATED_AT = 'UpdatedAt';
+    // ❌ QUITA estas 2 líneas:
+    // const CREATED_AT = 'CreatedAt';
+    // const UPDATED_AT = 'UpdatedAt';
 
     protected $fillable = [
         'Nombre',
