@@ -13,6 +13,8 @@ use App\Http\Controllers\Operacion\Pedidos\HoraLimiteController;
 use App\Http\Controllers\Gestion\Banco\BancoGanaderoWebhookController;
 use App\Http\Controllers\Gestion\Menu\Notificaciones\NotificacionController;
 use App\Http\Controllers\Gestion\Inventario\ProductoHorneadoController;
+use App\Http\Controllers\Gestion\Inventario\PreciosApiController;
+use App\Http\Controllers\Gestion\Inventario\PreciosController;
 
 // ============================================================
 // APIS INTERNAS (con sesión)
@@ -241,20 +243,23 @@ Route::middleware(['web', 'auth.operador'])->group(function () {
             \Log::error('Error en comisionista-id: ' . $e->getMessage());
             return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
         }
-    })->name('api.venta.comisionista-id');
+        })->name('api.venta.comisionista-id');
+        
+    });
+    // ==================== PRECIOS - API ====================
+    Route::prefix('precios')->group(function () {
+        Route::get('/producto/{idProducto}', [PreciosApiController::class, 'getPrecios']);
+        Route::get('/pendientes-aprobador', [PreciosApiController::class, 'pendientesAprobador']);
+        Route::get('/reporte', [PreciosController::class, 'reportePdf']);
+    });
     
-});
-
-// ============================================================
-// WEBHOOK BANCO GANADERO
-// Endpoints públicos para que el banco notifique pagos
-// ⚠️ NO lleva middleware de auth (el banco se autentica con sus propias credenciales)
-// ⚠️ NO lleva CSRF (excluido en bootstrap/app.php)
-// ============================================================
-Route::prefix('banco-ganadero')->group(function () {
-    Route::post('/login', [BancoGanaderoWebhookController::class, 'login'])
-        ->name('banco-ganadero.webhook.login');
-    
-    Route::post('/payments', [BancoGanaderoWebhookController::class, 'payments'])
-        ->name('banco-ganadero.webhook.payments');
-});
+    // ============================================================
+    // WEBHOOK BANCO GANADERO
+    // Endpoints públicos para que el banco notifique pagos
+    // ⚠️ NO lleva middleware de auth (el banco se autentica con sus propias credenciales)
+    // ⚠️ NO lleva CSRF (excluido en bootstrap/app.php)
+    // ============================================================
+    Route::prefix('banco-ganadero')->group(function () {
+        Route::post('/login', [BancoGanaderoWebhookController::class, 'login'])->name('banco-ganadero.webhook.login');
+        Route::post('/payments', [BancoGanaderoWebhookController::class, 'payments'])->name('banco-ganadero.webhook.payments');
+    });

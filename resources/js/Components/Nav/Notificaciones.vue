@@ -12,23 +12,27 @@ const theme = computed(() => page.props?.theme || {
 
 const notificaciones = ref({ total: 0, modulos: [] })
 const productosPendientes = ref([])
+const preciosPendientes = ref([])
 const cargando = ref(false)
 const abierto = ref(false)
 const isMobile = ref(window.innerWidth < 768)
 const tabActiva = ref('sistema')
+const procesando = ref(false)
 
 const handleResize = () => { isMobile.value = window.innerWidth < 768 }
 
 const tieneNotificacionesSistema = computed(() => notificaciones.value.total > 0 || notificaciones.value.modulos.length > 0)
 const tieneNotificacionesProductos = computed(() => productosPendientes.value.length > 0)
+const tieneNotificacionesPrecios = computed(() => preciosPendientes.value.length > 0)
 
 const inicializarTab = () => {
     if (tieneNotificacionesSistema.value) tabActiva.value = 'sistema'
     else if (tieneNotificacionesProductos.value) tabActiva.value = 'productos'
+    else if (tieneNotificacionesPrecios.value) tabActiva.value = 'precios'
 }
 
-const hayNotificaciones = computed(() => notificaciones.value.total > 0 || productosPendientes.value.length > 0)
-const totalGlobal = computed(() => notificaciones.value.total + productosPendientes.value.length)
+const hayNotificaciones = computed(() => notificaciones.value.total > 0 || productosPendientes.value.length > 0 || preciosPendientes.value.length > 0)
+const totalGlobal = computed(() => notificaciones.value.total + productosPendientes.value.length + preciosPendientes.value.length)
 
 const buttonStyle = computed(() => ({ backgroundColor: 'rgba(255,255,255,0.1)', color: 'var(--color-text-light)' }))
 const buttonActiveStyle = computed(() => ({ backgroundColor: 'rgba(255,255,255,0.25)', color: 'var(--color-text-light)' }))
@@ -41,13 +45,15 @@ const spinnerStyle = computed(() => ({ color: `var(--color-primary)` }))
 const cargarNotificaciones = async () => {
     cargando.value = true
     try {
-        const [resSistema, resProductos] = await Promise.allSettled([
+        const [resSistema, resProductos, resPrecios] = await Promise.allSettled([
             axios.get('/api/mis-notificaciones'),
-            axios.get('/api/notificaciones/pendientes')
+            axios.get('/api/notificaciones/pendientes'),
+            axios.get('/api/precios/pendientes-aprobador')
         ])
 
         notificaciones.value = (resSistema.status === 'fulfilled' && resSistema.value.data) ? resSistema.value.data : { total: 0, modulos: [] }
         productosPendientes.value = (resProductos.status === 'fulfilled' && resProductos.value.data) ? resProductos.value.data : []
+        preciosPendientes.value = (resPrecios.status === 'fulfilled' && resPrecios.value.data) ? resPrecios.value.data : []
         inicializarTab()
     } catch (error) {
         console.error('Error cargando notificaciones:', error)
@@ -56,6 +62,7 @@ const cargarNotificaciones = async () => {
     }
 }
 
+// ============ ACCIONES PRODUCTOS ============
 const aprobarProducto = async (votoId) => {
     try {
         await axios.post(`/gestion/inventario/productos-aprobacion/votar/${votoId}`, { estado: 'aprobado' })
@@ -73,6 +80,47 @@ const rechazarProducto = async (votoId) => {
     } catch (error) { toast?.error('❌ Error', 'Error al rechazar el producto') }
 }
 
+// ============ ACCIONES PRECIOS ============
+const aprobarPrecio = async (votoId) => {
+    if (procesando.value) return
+    procesando.value = true
+    try {
+        const { data } = await axios.post(`/gestion/inventario/precios/votar/${votoId}`, { estado: 'aprobado', comentario: '' })
+        if (data.success) {
+            await cargarNotificaciones()
+            toast?.success('✅ Aprobado', `Cambio de precio aprobado. Estado: ${data.estado_solicitud}`)
+        } else {
+            toast?.error('Error', data.message)
+        }
+    } catch (error) {
+        toast?.error('Error', error.response?.data?.message || 'Error al aprobar')
+    } finally {
+        procesando.value = false
+    }
+}
+
+const rechazarPrecio = async (votoId) => {
+    const comentario = prompt('Motivo del rechazo (opcional):')
+    if (comentario === null) return // Canceló
+
+    if (procesando.value) return
+    procesando.value = true
+    try {
+        const { data } = await axios.post(`/gestion/inventario/precios/votar/${votoId}`, { estado: 'rechazado', comentario: comentario })
+        if (data.success) {
+            await cargarNotificaciones()
+            toast?.success('Rechazado', 'Cambio de precio rechazado')
+        } else {
+            toast?.error('Error', data.message)
+        }
+    } catch (error) {
+        toast?.error('Error', error.response?.data?.message || 'Error al rechazar')
+    } finally {
+        procesando.value = false
+    }
+}
+
+// ============ GENERALES ============
 const irANotificacion = (url) => {
     abierto.value = false
     router.visit(url)
@@ -98,6 +146,13 @@ const formatearFecha = (fecha) => {
     if (dias === 1) return 'Ayer'
     if (dias < 7) return `Hace ${dias} días`
     return date.toLocaleDateString('es-BO')
+}
+
+const tipoLabel = (tipo) => {
+    if (tipo === 'BASE') return 'Base'
+    if (tipo === 'SUCURSAL') return 'Sucursal'
+    if (tipo === 'MAYORISTA') return 'Mayorista'
+    return tipo
 }
 
 let intervalo
@@ -132,7 +187,7 @@ onUnmounted(() => {
 
         <div
             v-if="abierto"
-            class="fixed sm:absolute top-16 sm:top-auto sm:right-0 sm:mt-2 w-[calc(100vw-2rem)] sm:w-[420px] bg-white rounded-lg shadow-xl z-50 overflow-hidden border border-gray-200"
+            class="fixed sm:absolute top-16 sm:top-auto sm:right-0 sm:mt-2 w-[calc(100vw-2rem)] sm:w-[440px] bg-white rounded-lg shadow-xl z-50 overflow-hidden border border-gray-200"
             :class="isMobile ? 'left-1/2 -translate-x-1/2' : 'absolute right-0 mt-2'"
         >
             <div class="border-b" :style="headerStyle">
@@ -141,22 +196,26 @@ onUnmounted(() => {
                     <span v-if="totalGlobal > 0" class="text-[10px] sm:text-xs text-white px-1.5 sm:px-2 py-0.5 rounded-full" :style="badgeStyle">{{ totalGlobal }}</span>
                 </div>
 
-                <div class="flex gap-1 px-2 mt-1">
-                    <button v-if="tieneNotificacionesSistema || (!tieneNotificacionesProductos && notificaciones.total >= 0)" @click="tabActiva = 'sistema'" class="px-3 py-1.5 text-xs font-medium rounded-t-lg transition-colors" :class="tabActiva === 'sistema' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-600 hover:bg-white/50'">
+                <div class="flex gap-1 px-2 mt-1 overflow-x-auto">
+                    <button @click="tabActiva = 'sistema'" class="px-3 py-1.5 text-xs font-medium rounded-t-lg transition-colors whitespace-nowrap" :class="tabActiva === 'sistema' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-600 hover:bg-white/50'">
                         Sistema
                         <span v-if="notificaciones.total > 0" class="ml-1 text-[9px] bg-red-500 text-white px-1.5 py-0.5 rounded-full">{{ notificaciones.total }}</span>
                     </button>
-                    <button v-if="tieneNotificacionesProductos || (!tieneNotificacionesSistema && productosPendientes.length >= 0)" @click="tabActiva = 'productos'" class="px-3 py-1.5 text-xs font-medium rounded-t-lg transition-colors" :class="tabActiva === 'productos' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-600 hover:bg-white/50'">
+                    <button @click="tabActiva = 'productos'" class="px-3 py-1.5 text-xs font-medium rounded-t-lg transition-colors whitespace-nowrap" :class="tabActiva === 'productos' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-600 hover:bg-white/50'">
                         Productos
                         <span v-if="productosPendientes.length > 0" class="ml-1 text-[9px] bg-amber-500 text-white px-1.5 py-0.5 rounded-full">{{ productosPendientes.length }}</span>
+                    </button>
+                    <button @click="tabActiva = 'precios'" class="px-3 py-1.5 text-xs font-medium rounded-t-lg transition-colors whitespace-nowrap" :class="tabActiva === 'precios' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-600 hover:bg-white/50'">
+                        Precios
+                        <span v-if="preciosPendientes.length > 0" class="ml-1 text-[9px] bg-emerald-500 text-white px-1.5 py-0.5 rounded-full">{{ preciosPendientes.length }}</span>
                     </button>
                 </div>
             </div>
 
-            <div class="max-h-[380px] overflow-y-auto bg-white">
+            <div class="max-h-[420px] overflow-y-auto bg-white">
                 <div v-if="cargando" class="flex justify-center py-6"><i class="fas fa-spinner fa-spin text-base" :style="spinnerStyle"></i></div>
 
-                <!-- SISTEMA -->
+                <!-- TAB: SISTEMA -->
                 <div v-else-if="tabActiva === 'sistema'">
                     <div v-if="notificaciones.modulos.length === 0" class="text-center py-8 text-gray-400">
                         <i class="fas fa-check-circle text-2xl mb-1 block text-emerald-400"></i>
@@ -187,7 +246,7 @@ onUnmounted(() => {
                     </div>
                 </div>
 
-                <!-- PRODUCTOS -->
+                <!-- TAB: PRODUCTOS -->
                 <div v-else-if="tabActiva === 'productos'">
                     <div v-if="productosPendientes.length === 0" class="text-center py-8 text-gray-400">
                         <i class="fas fa-check-circle text-2xl mb-1 block text-emerald-400"></i>
@@ -209,17 +268,67 @@ onUnmounted(() => {
                         </div>
                     </div>
                 </div>
+                <!-- TAB: PRECIOS -->
+                <div v-else-if="tabActiva === 'precios'">
+                    <div v-if="preciosPendientes.length === 0" class="text-center py-8 text-gray-400">
+                        <i class="fas fa-check-circle text-2xl mb-1 block text-emerald-400"></i>
+                        <p class="text-xs">No hay cambios de precio pendientes.</p>
+                    </div>
+                    <div v-else>
+                        <div v-for="sol in preciosPendientes" :key="sol.IdSolicitud" class="p-3 border-b border-gray-100 hover:bg-gray-50 transition">
+                            <div class="flex justify-between items-start mb-2">
+                                <div class="flex-1">
+                                    <p class="text-[11px] font-bold text-gray-800 line-clamp-2">{{ sol.producto?.Detalle || 'Producto' }}</p>
+                                    <p class="text-[10px] text-gray-500 mt-0.5"><i class="fas fa-box mr-1"></i> Cód: {{ sol.producto?.Codigo }}</p>
+                                    <p class="text-[10px] text-gray-500 mt-0.5"><i class="fas fa-user mr-1"></i> Solicitó: <strong>{{ sol.solicitante }}</strong></p>
+                                    <p class="text-[10px] text-gray-400 mt-0.5"><i class="far fa-clock mr-1"></i> {{ formatearFecha(sol.FechaSolicitud) }}</p>
+                                </div>
+                            </div>
+
+                            <!-- Resumen de cambios -->
+                            <div class="bg-gray-50 rounded p-1.5 mb-2 space-y-0.5">
+                                <div v-for="d in sol.detalles" :key="d.IdSolicitudDetalle" class="flex justify-between text-[9px] text-gray-600">
+                                    <span>
+                                        <strong>{{ tipoLabel(d.TipoPrecio) }}</strong>
+                                        <span v-if="d.sucursal_nombre"> · {{ d.sucursal_nombre }}</span>
+                                        <span v-if="d.comisionista_nombre"> · {{ d.comisionista_nombre }}</span>
+                                        <span v-if="d.Accion === 'CREAR'" class="ml-1 text-emerald-700 font-bold">(NUEVO)</span>
+                                    </span>
+                                    <span class="font-mono">{{ Number(d.PrecioAnterior).toFixed(2) }} → {{ Number(d.PrecioNuevo).toFixed(2) }}</span>
+                                </div>
+                            </div>
+
+                            <!-- 🔥 BOTONES DE APROBAR/RECHAZAR (debajo de la notificación) -->
+                            <div class="flex gap-2 mt-1">
+                                <button 
+                                    @click="aprobarPrecio(sol.IdVoto)" 
+                                    :disabled="procesando"
+                                    class="flex-1 px-2 py-1.5 bg-green-600 text-white text-[10px] rounded hover:bg-green-700 transition disabled:opacity-50"
+                                >
+                                    <i class="fas fa-check mr-1"></i> Aprobar
+                                </button>
+                                <button 
+                                    @click="rechazarPrecio(sol.IdVoto)" 
+                                    :disabled="procesando"
+                                    class="flex-1 px-2 py-1.5 bg-red-600 text-white text-[10px] rounded hover:bg-red-700 transition disabled:opacity-50"
+                                >
+                                    <i class="fas fa-times mr-1"></i> Rechazar
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
             </div>
 
-            <!-- FOOTER: solo en tab Productos (listado general, no depende de rol) -->
+            <!-- FOOTER dinámico -->
             <div v-if="tabActiva === 'productos'" class="px-3 py-2 border-t bg-gray-50 text-center">
-                <Link
-                    href="/gestion/inventario/productos-aprobacion/pendientes"
-                    class="text-[10px] sm:text-xs font-medium transition hover:underline"
-                    :style="{ color: 'var(--color-primary)' }"
-                >
-                    Ver todos los productos
-                    <i class="fas fa-arrow-right ml-1 text-[8px]"></i>
+                <Link href="/gestion/inventario/productos-aprobacion/pendientes" class="text-[10px] sm:text-xs font-medium transition hover:underline" :style="{ color: 'var(--color-primary)' }">
+                    Ver todos los productos <i class="fas fa-arrow-right ml-1 text-[8px]"></i>
+                </Link>
+            </div>
+            <div v-if="tabActiva === 'precios'" class="px-3 py-2 border-t bg-gray-50 text-center">
+                <Link href="/gestion/inventario/precios/pendientes" class="text-[10px] sm:text-xs font-medium transition hover:underline" :style="{ color: 'var(--color-primary)' }">
+                    Ver todos los cambios de precio <i class="fas fa-arrow-right ml-1 text-[8px]"></i>
                 </Link>
             </div>
         </div>

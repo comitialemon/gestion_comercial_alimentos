@@ -149,7 +149,8 @@ use App\Http\Controllers\PuntoVenta\ComandaController;
 use App\Http\Controllers\PuntoVenta\PedidoMesaController;
 use App\Http\Controllers\PuntoVenta\CajaController;
 use App\Http\Controllers\Gestion\Inventario\ProductoHorneadoController;
-
+use App\Http\Controllers\Gestion\Inventario\PreciosController;
+use App\Http\Controllers\Gestion\Inventario\PreciosApiController;
 // ============================================
 // RUTAS PÚBLICAS (Sin autenticación)
 // ============================================
@@ -464,6 +465,16 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
         // 3.13 INVENTARIO (TODOS LOS CONTROLLERS DE LA CARPETA Inventario)
         // ============================================================
         Route::prefix('inventario')->group(function () {
+            //PRECIOS DE VENTA BITACORA---
+            Route::prefix('/precios')->group(function () {
+                Route::get('/', [PreciosController::class, 'index'])->name('precios.index');
+                Route::get('/pendientes', [PreciosController::class, 'pendientes'])->name('precios.pendientes');
+                Route::get('/{idProducto}/editar', [PreciosController::class, 'editar'])->name('precios.editar');
+                Route::post('/{idProducto}/solicitar', [PreciosController::class, 'solicitar'])->name('precios.solicitar');
+                Route::get('/{idProducto}/historial', [PreciosController::class, 'historial'])->name('precios.historial');
+                Route::post('/votar/{idVoto}', [PreciosController::class, 'votar'])->name('precios.votar');
+                Route::post('/cancelar/{idSolicitud}', [PreciosController::class, 'cancelar'])->name('precios.cancelar');
+            });
             //-----INVENTARIO PRODUCTOS HORNEADOS
             Route::prefix('/productos-horneados')->group(function () {
                 Route::get('/', [ProductoHorneadoController::class, 'index'])->name('productos-horneados.index');
@@ -520,6 +531,7 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
                 Route::delete('/{id}', [ProductoDetalleController::class, 'destroy'])->name('gestion.inventario.productos-detalle.destroy');
                 Route::post('/{id}/toggle', [ProductoDetalleController::class, 'toggleEstado'])->name('gestion.inventario.productos-detalle.toggle');
             });
+            
             // Reporte de Inventario
             Route::prefix('reporte-inventario')->group(function () {
                 Route::get('/', [ReporteInventarioController::class, 'index'])->name('gestion.inventario.reporte-inventario.index');

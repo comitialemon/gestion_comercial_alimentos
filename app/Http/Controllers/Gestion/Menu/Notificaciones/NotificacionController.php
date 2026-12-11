@@ -183,9 +183,55 @@ class NotificacionController extends Controller
             }
         }
 
+        // ============================================================
+        // 5. 🔥 PRECIOS PENDIENTES (cambios de precio por aprobar)
+        // ============================================================
+        $solicitudesPrecio = \App\Models\Gestion\Inventario\PrecioSolicitud::whereHas('votos', function ($q) use ($operadorId) {
+                $q->where('IdOperadorAprobador', $operadorId)
+                ->where('Estado', 'pendiente');
+            })
+            ->with(['producto', 'detalles', 'votos' => function ($q) use ($operadorId) {
+                $q->where('IdOperadorAprobador', $operadorId);
+            }])
+            ->orderByDesc('FechaSolicitud')
+            ->limit(5)
+            ->get();
+
+        $totalPrecios = \App\Models\Gestion\Inventario\PrecioSolicitud::whereHas('votos', function ($q) use ($operadorId) {
+                $q->where('IdOperadorAprobador', $operadorId)
+                ->where('Estado', 'pendiente');
+            })
+            ->count();
+
+        if ($totalPrecios > 0) {
+            $notificaciones['modulos'][] = [
+                'tipo'     => 'PRECIOS',
+                'titulo'   => 'Cambios de Precio Pendientes',
+                'cantidad' => $totalPrecios,
+                'url'      => '/gestion/inventario/precios/pendientes',
+                'icono'    => 'fa-tags',
+                'color'    => 'text-amber-600 bg-amber-100',
+                'items'    => $solicitudesPrecio->map(function ($s) {
+                    $op = \DB::connection('mysql_gestion_comercial_alimentos')
+                        ->table('todos_operador as o')
+                        ->join('todos_identificador as i', 'o.IdIdentificador', '=', 'i.IdIdentificador')
+                        ->where('o.IdOperador', $s->IdOperadorSolicita)
+                        ->first(['i.Nombre as nombre']);
+
+                    return [
+                        'id'        => $s->IdSolicitud,
+                        'titulo'    => $s->producto?->Detalle ?? 'Producto',
+                        'subtitulo' => 'Solicitó: ' . ($op->nombre ?? 'Desconocido'),
+                        'tiempo'    => \Carbon\Carbon::parse($s->FechaSolicitud)->diffForHumans(),
+                        'url'       => '/gestion/inventario/precios/pendientes',
+                    ];
+                }),
+            ];
+            $notificaciones['total'] += $totalPrecios;
+        }
+
         return response()->json($notificaciones);
     }
-
     /**
      * Arma el subtítulo del pedido:
      * - Operador: {NombreOperador} · {NombreSucursal}
