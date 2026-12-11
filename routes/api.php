@@ -251,6 +251,7 @@ Route::middleware(['web', 'auth.operador'])->group(function () {
         Route::get('/producto/{idProducto}', [PreciosApiController::class, 'getPrecios']);
         Route::get('/pendientes-aprobador', [PreciosApiController::class, 'pendientesAprobador']);
         Route::get('/reporte', [PreciosController::class, 'reportePdf']);
+        Route::get('/buscar-comisionistas', [PreciosApiController::class, 'buscarComisionistas']);
     });
     
     // ============================================================

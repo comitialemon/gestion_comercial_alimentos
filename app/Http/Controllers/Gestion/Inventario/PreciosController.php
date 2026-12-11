@@ -263,21 +263,19 @@ class PreciosController extends Controller
         $clienteId = (int) session('cliente_id');
         $fechaStr = $request->fecha;
 
-        // 🔥 LA SOLUCIÓN: Usar whereRaw con DATE() directo en SQL
-        // Esto evita que Laravel o la zona horaria interfieran.
+        // Buscar con relaciones para que salgan los nombres reales
         $solicitudes = \App\Models\Gestion\Inventario\PrecioSolicitud::where('IdCliente', $clienteId)
             ->whereRaw("DATE(FechaSolicitud) = ?", [$fechaStr])
-            ->with(['producto', 'detalles'])
+            ->with(['producto', 'detalles', 'detalles.sucursalAfectada', 'detalles.comisionistaAfectado'])
             ->get();
 
-        // Si la sesión actual es de otro cliente, buscamos global para que pruebes
+        // Respaldo por si la sesión está en otro cliente
         if ($solicitudes->isEmpty()) {
             $solicitudes = \App\Models\Gestion\Inventario\PrecioSolicitud::whereRaw("DATE(FechaSolicitud) = ?", [$fechaStr])
-                ->with(['producto', 'detalles'])
+                ->with(['producto', 'detalles', 'detalles.sucursalAfectada', 'detalles.comisionistaAfectado'])
                 ->get();
         }
 
-        // Si aún así no hay nada, avisamos en el PDF
         if ($solicitudes->isEmpty()) {
             $pdf = new \TCPDF('P', 'mm', 'A4', true, 'UTF-8', false);
             $pdf->SetPrintHeader(false);
@@ -348,27 +346,42 @@ class PreciosController extends Controller
             $x = ($contador % 2 == 0) ? $xStart : $xStart + $colWidth + 4;
             $pdf->SetXY($x, $yStart);
 
-            // Cabecera (Naranja para BASE, Celeste para SUCURSAL)
-            $colorCabecera = ($s->detalles->first()->TipoPrecio === 'BASE') ? [237, 125, 49] : [142, 169, 219];
+            // 🔥 LÓGICA PARA EL TÍTULO DE LA CABECERA
+            $detallePrincipal = $s->detalles->first();
+            $tipoPrecio = $detallePrincipal ? $detallePrincipal->TipoPrecio : 'BASE';
+            $textoCabecera = 'Precio General';
+            $colorCabecera = [237, 125, 49]; // Naranja (General)
+
+            if ($tipoPrecio === 'SUCURSAL') {
+                $colorCabecera = [142, 169, 219]; // Celeste
+                $textoCabecera = 'Sucursal: ' . ($detallePrincipal->sucursalAfectada->Nombre ?? 'N/A');
+            } elseif ($tipoPrecio === 'MAYORISTA') {
+                $colorCabecera = [142, 169, 219]; // Celeste
+                $sucursalNombre = $detallePrincipal->sucursalAfectada->Nombre ?? 'N/A';
+                $comisionistaNombre = $detallePrincipal->comisionistaAfectado->Nombre ?? 'N/A';
+                $textoCabecera = $sucursalNombre . ' - ' . $comisionistaNombre;
+            }
+
+            // 1. Cabecera
             $pdf->SetFillColor($colorCabecera[0], $colorCabecera[1], $colorCabecera[2]);
             $pdf->SetTextColor(255, 255, 255);
-            $pdf->SetFont('helvetica', '', 6);
-            $pdf->Cell($colWidth, 4, 'AGENCIA / SUCURSAL', 0, 1, 'C', true);
+            $pdf->SetFont('helvetica', 'B', 7);
+            $pdf->Cell($colWidth, 4, mb_strtoupper($textoCabecera, 'UTF-8'), 0, 1, 'C', true);
 
-            // Franja oscura
+            // 2. Franja oscura (Nombre del producto)
             $pdf->SetX($x);
             $pdf->SetFillColor(38, 38, 38);
             $pdf->SetFont('helvetica', 'B', 7);
             $pdf->Cell($colWidth, 6, mb_strtoupper($s->producto->Detalle ?? 'PRODUCTO', 'UTF-8'), 0, 1, 'C', true);
 
-            // Título de tabla
+            // 3. Título de tabla
             $pdf->SetX($x);
             $pdf->SetTextColor(0, 0, 0);
             $pdf->SetFillColor(255, 255, 255);
             $pdf->SetFont('helvetica', 'B', 8);
             $pdf->Cell($colWidth, 5, mb_strtoupper($s->producto->Detalle ?? 'COMBO', 'UTF-8'), 'LR', 1, 'C');
 
-            // Cabecera Columnas
+            // 4. Cabecera Columnas
             $pdf->SetX($x);
             $pdf->SetFillColor(153, 51, 51);
             $pdf->SetTextColor(255, 255, 255);
@@ -377,7 +390,7 @@ class PreciosController extends Controller
             $pdf->Cell(60, 4, 'COMPOSICIÓN', 1, 0, 'C', true);
             $pdf->Cell(20, 4, 'CANTIDAD', 1, 1, 'C', true);
 
-            // Filas
+            // 5. Filas de composición
             $pdf->SetX($x);
             $pdf->SetTextColor(0, 0, 0);
             $pdf->SetFont('helvetica', '', 7);
@@ -395,13 +408,13 @@ class PreciosController extends Controller
                 }
             }
 
-            // Total
+            // 6. Total
             $pdf->SetX($x);
             $pdf->SetFont('helvetica', 'B', 7);
             $pdf->Cell(68, 4, 'TOTAL', 'LBR', 0, 'R');
             $pdf->Cell(20, 4, 'Bs ' . number_format($nuevoPrecio, 2, ',', '.'), 'BR', 1, 'C');
 
-            // Estado
+            // 7. Estado
             $pdf->SetX($x);
             $pdf->SetFont('helvetica', 'I', 6);
             $pdf->Cell($colWidth, 4, 'ESTADO: ' . $estadoStr, 0, 1, 'R');
@@ -412,11 +425,14 @@ class PreciosController extends Controller
 
         // Firmas
         $pdf->SetY($maxY + 15);
+        if ($pdf->GetY() > 250) { $pdf->AddPage(); $pdf->SetY(50); }
+
         $pdf->SetFont('helvetica', '', 8);
         $pdf->SetX(20);
         $pdf->Cell(70, 5, '_____________________________', 0, 0, 'C');
         $pdf->Cell(10, 5, '', 0, 0);
         $pdf->Cell(70, 5, '_____________________________', 0, 1, 'C');
+        
         $pdf->SetX(20);
         $pdf->Cell(70, 5, 'GERENTE DE VENTA', 0, 0, 'C');
         $pdf->Cell(10, 5, '', 0, 0);

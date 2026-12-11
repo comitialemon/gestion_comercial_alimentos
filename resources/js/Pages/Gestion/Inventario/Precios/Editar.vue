@@ -1,6 +1,6 @@
 <script setup>
 import AppLayout from '@/Layouts/AppLayout.vue'
-import { ref, computed, inject } from 'vue'
+import { ref, computed, inject, onMounted, onUnmounted, watch } from 'vue'
 import { router, Link } from '@inertiajs/vue3'
 import axios from 'axios'
 
@@ -20,8 +20,8 @@ const toast = inject('toast')
 
 // ========== ESTADO DE CAMBIOS ==========
 const nuevoPrecioBase = ref(props.precioBase)
-const cambiosSucursal = ref({}) // { [IdSucursal]: { anterior, nuevo, esNuevo } }
-const cambiosMayorista = ref({}) // { [IdSucursal__IdIdentificador]: { anterior, nuevo, esNuevo } }
+const cambiosSucursal = ref({}) 
+const cambiosMayorista = ref({}) 
 const motivo = ref('')
 const observacion = ref('')
 const enviando = ref(false)
@@ -52,6 +52,103 @@ props.preciosMayorista.forEach(p => {
     }
 })
 
+// ========== AUTOCOMPLETE SUCURSAL ==========
+const busquedaSucursal = ref('')
+const showSucursalDropdown = ref(false)
+const sucursalInputRef = ref(null)
+const sucursalDropdownRef = ref(null)
+
+const sucursalesFiltradas = computed(() => {
+    if (!busquedaSucursal.value.trim()) return props.sucursales
+    const term = busquedaSucursal.value.toLowerCase()
+    return props.sucursales.filter(s => s.nombre.toLowerCase().includes(term))
+})
+
+const seleccionarSucursalNueva = (s) => {
+    nuevaSucursalId.value = s.id
+    busquedaSucursal.value = s.nombre
+    showSucursalDropdown.value = false
+}
+
+const seleccionarSucursalMayorista = (s) => {
+    nuevaMayoristaSucursal.value = s.id
+    busquedaSucursal.value = s.nombre
+    showSucursalDropdown.value = false
+}
+
+const limpiarSeleccionSucursal = () => {
+    nuevaSucursalId.value = ''
+    nuevaMayoristaSucursal.value = ''
+    busquedaSucursal.value = ''
+    showSucursalDropdown.value = false
+}
+
+// ========== AUTOCOMPLETE COMISIONISTA (SERVER SIDE) ==========
+const busquedaComisionista = ref('')
+const showComisionistaDropdown = ref(false)
+const comisionistaInputRef = ref(null)
+const comisionistaDropdownRef = ref(null)
+const comisionistasResultados = ref([])
+const buscandoComisionista = ref(false)
+let timeoutComisionista = null
+
+const buscarComisionistas = async () => {
+    buscandoComisionista.value = true
+    try {
+        const { data } = await axios.get('/api/precios/buscar-comisionistas', {
+            params: { q: busquedaComisionista.value }
+        })
+        comisionistasResultados.value = data
+    } catch (error) {
+        console.error('Error buscando comisionistas', error)
+    } finally {
+        buscandoComisionista.value = false
+    }
+}
+
+// Escuchar cambios en el input para buscar con debounce
+watch(busquedaComisionista, () => {
+    clearTimeout(timeoutComisionista)
+    timeoutComisionista = setTimeout(() => {
+        buscarComisionistas()
+    }, 300) // Espera 300ms después de dejar de escribir
+})
+
+const abrirBusquedaComisionista = () => {
+    showComisionistaDropdown.value = true
+    if (comisionistasResultados.value.length === 0) {
+        buscarComisionistas() // Buscar los primeros 50 si está vacío
+    }
+}
+
+const seleccionarComisionista = (c) => {
+    nuevaMayoristaComisionista.value = c.id
+    busquedaComisionista.value = `${c.ci} - ${c.nombre}`
+    showComisionistaDropdown.value = false
+}
+
+const limpiarSeleccionComisionista = () => {
+    nuevaMayoristaComisionista.value = ''
+    busquedaComisionista.value = ''
+    showComisionistaDropdown.value = false
+    comisionistasResultados.value = []
+}
+
+// CLICK OUTSIDE
+const handleClickOutside = (event) => {
+    if (sucursalInputRef.value && !sucursalInputRef.value.contains(event.target) && 
+        sucursalDropdownRef.value && !sucursalDropdownRef.value.contains(event.target)) {
+        showSucursalDropdown.value = false
+    }
+    if (comisionistaInputRef.value && !comisionistaInputRef.value.contains(event.target) && 
+        comisionistaDropdownRef.value && !comisionistaDropdownRef.value.contains(event.target)) {
+        showComisionistaDropdown.value = false
+    }
+}
+
+onMounted(() => { document.addEventListener('click', handleClickOutside) })
+onUnmounted(() => { document.removeEventListener('click', handleClickOutside) })
+
 // ========== AGREGAR NUEVOS ==========
 const mostrarNuevaSucursal = ref(false)
 const nuevaSucursalId = ref('')
@@ -72,6 +169,7 @@ const agregarSucursal = () => {
         sucursal_numero: suc?.numero || null,
     }
     nuevaSucursalId.value = ''
+    busquedaSucursal.value = ''
     nuevaSucursalPrecio.value = 0
     mostrarNuevaSucursal.value = false
 }
@@ -92,7 +190,10 @@ const agregarMayorista = () => {
         return
     }
     const suc = props.sucursales.find(s => s.id === nuevaMayoristaSucursal.value)
-    const com = props.comisionistas.find(c => c.id === nuevaMayoristaComisionista.value)
+    // Buscar en la lista de resultados o en la de props (por si es uno existente)
+    const com = comisionistasResultados.value.find(c => c.id === nuevaMayoristaComisionista.value) || 
+                props.comisionistas.find(c => c.id === nuevaMayoristaComisionista.value)
+                
     cambiosMayorista.value[key] = {
         anterior: 0,
         nuevo: Number(nuevaMayoristaPrecio.value) || 0,
@@ -105,6 +206,8 @@ const agregarMayorista = () => {
     }
     nuevaMayoristaSucursal.value = ''
     nuevaMayoristaComisionista.value = ''
+    busquedaSucursal.value = ''
+    busquedaComisionista.value = ''
     nuevaMayoristaPrecio.value = 0
     mostrarNuevaMayorista.value = false
 }
@@ -169,9 +272,10 @@ const totalCambios = computed(() => cambiosDetectados.value.length)
 // ========== ENVIAR ==========
 const enviar = async () => {
     if (totalCambios.value === 0) {
-        toast?.warning('Atención', 'No hay cambios para enviar')
+        toast?.warning('Atención', 'No hay cambios para enviar');
         return
     }
+    if (!confirm(`¿Enviar ${totalCambios.value} cambio(s) a aprobación?`)) return
 
     enviando.value = true
     try {
@@ -184,17 +288,13 @@ const enviar = async () => {
             }
         )
         if (data.success) {
-            toast?.success('✅ Enviado', 'Solicitud enviada a aprobación. Revisa la campanita.')
+            toast?.success('✅ Enviado', 'Solicitud enviada a aprobación');
             setTimeout(() => router.get('/gestion/inventario/precios'), 800)
         } else {
             toast?.error('Error', data.message || 'No se pudo enviar')
         }
     } catch (err) {
-        console.error('Error al solicitar:', err.response?.data)
-        const msg = err.response?.data?.message 
-            || Object.values(err.response?.data?.errors || {})?.flat()?.join(', ') 
-            || 'Error de conexión'
-        toast?.error('Error', msg)
+        toast?.error('Error', err.response?.data?.message || 'Error de conexión')
     } finally {
         enviando.value = false
     }
@@ -209,7 +309,7 @@ const enviar = async () => {
                 <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 mb-4">
                     <div class="flex items-center gap-2">
                         <Link href="/gestion/inventario/precios"
-                              class="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-gray-200"
+                              class="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-gray-200 transition"
                               :style="{ backgroundColor: `var(--color-primary-100)` }">
                             <i class="fas fa-arrow-left text-sm" :style="{ color: `var(--color-primary-600)` }"></i>
                         </Link>
@@ -219,7 +319,7 @@ const enviar = async () => {
                         </div>
                     </div>
                     <button @click="enviar" :disabled="enviando || totalCambios === 0"
-                            class="px-4 py-2 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-50"
+                            class="px-4 py-2 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-50 w-full sm:w-auto justify-center"
                             :style="{ backgroundColor: `var(--color-primary-600)` }">
                         <i :class="enviando ? 'fas fa-spinner fa-spin' : 'fas fa-paper-plane'" class="text-[10px]"></i>
                         {{ enviando ? 'Enviando...' : `Enviar a aprobación (${totalCambios})` }}
@@ -286,13 +386,31 @@ const enviar = async () => {
                     <!-- Form nueva sucursal -->
                     <div v-if="mostrarNuevaSucursal" class="bg-emerald-50 border border-emerald-200 rounded p-2 mb-3">
                         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                            <select v-model="nuevaSucursalId"
-                                    class="px-2 py-1.5 border rounded text-xs">
-                                <option value="">Seleccionar sucursal</option>
-                                <option v-for="s in sucursales" :key="s.id" :value="s.id">{{ s.nombre }}</option>
-                            </select>
+                            <!-- AUTOCOMPLETE SUCURSAL -->
+                            <div class="relative" ref="sucursalInputRef">
+                                <input 
+                                    type="text" 
+                                    v-model="busquedaSucursal"
+                                    @focus="showSucursalDropdown = true"
+                                    @input="showSucursalDropdown = true"
+                                    placeholder="Buscar sucursal..."
+                                    class="px-2 py-1.5 border rounded text-xs w-full focus:ring-1 focus:outline-none"
+                                >
+                                <button v-if="busquedaSucursal" @click="limpiarSeleccionSucursal" class="absolute right-2 top-1.5 text-gray-400">
+                                    <i class="fas fa-times text-[10px]"></i>
+                                </button>
+                                <div v-if="showSucursalDropdown && busquedaSucursal && sucursalesFiltradas.length > 0" 
+                                     ref="sucursalDropdownRef"
+                                     class="absolute z-50 mt-1 w-full bg-white border rounded shadow-lg max-h-40 overflow-y-auto">
+                                    <div v-for="s in sucursalesFiltradas" :key="s.id" @click="seleccionarSucursalNueva(s)" @mousedown.prevent
+                                         class="px-3 py-1.5 hover:bg-gray-50 cursor-pointer text-xs border-b last:border-0 flex items-center gap-2">
+                                        <i class="fas fa-store text-gray-400 text-[10px]"></i>
+                                        <span class="truncate">{{ s.nombre }}</span>
+                                    </div>
+                                </div>
+                            </div>
                             <input type="number" step="0.01" min="0" v-model.number="nuevaSucursalPrecio"
-                                   placeholder="Precio" class="px-2 py-1.5 border rounded text-xs">
+                                   placeholder="Precio" class="px-2 py-1.5 border rounded text-xs focus:ring-1 focus:outline-none">
                             <button @click="agregarSucursal"
                                     class="px-3 py-1.5 bg-emerald-600 text-white rounded text-xs hover:bg-emerald-700">
                                 Agregar
@@ -311,12 +429,12 @@ const enviar = async () => {
                                 <p class="text-xs font-medium text-gray-700 truncate">{{ data.sucursal_nombre }}</p>
                                 <p v-if="data.esNuevo" class="text-[9px] text-emerald-600 font-semibold">NUEVO</p>
                             </div>
-                            <div class="text-[10px] text-gray-500 w-20 text-right font-mono">
+                            <div class="text-[10px] text-gray-500 w-16 sm:w-20 text-right font-mono">
                                 {{ Number(data.anterior).toFixed(2) }}
                             </div>
                             <i class="fas fa-arrow-right text-[9px] text-gray-300"></i>
                             <input type="number" step="0.01" min="0" v-model.number="data.nuevo"
-                                   class="w-24 px-2 py-1 border rounded text-xs font-mono text-right">
+                                   class="w-20 sm:w-24 px-2 py-1 border rounded text-xs font-mono text-right focus:ring-1 focus:outline-none">
                             <button v-if="data.esNuevo" @click="quitarSucursal(idSuc)"
                                     class="text-red-500 hover:text-red-700 p-1">
                                 <i class="fas fa-times text-[10px]"></i>
@@ -325,7 +443,7 @@ const enviar = async () => {
                     </div>
                 </div>
 
-                <!-- SECCIÓN: PRECIOS MAYORISTA/COMISIONISTA -->
+                <!-- SECCIÓN: PRECIOS MAYORISTA / COMISIONISTA -->
                 <div class="bg-white rounded-lg shadow-sm p-4 mb-3">
                     <div class="flex items-center justify-between mb-3">
                         <div class="flex items-center gap-2">
@@ -344,24 +462,76 @@ const enviar = async () => {
                     <!-- Form nuevo mayorista -->
                     <div v-if="mostrarNuevaMayorista" class="bg-emerald-50 border border-emerald-200 rounded p-2 mb-3">
                         <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                            <select v-model="nuevaMayoristaSucursal" class="px-2 py-1.5 border rounded text-xs">
-                                <option value="">Sucursal</option>
-                                <option v-for="s in sucursales" :key="s.id" :value="s.id">{{ s.nombre }}</option>
-                            </select>
-                            <select v-model="nuevaMayoristaComisionista" class="px-2 py-1.5 border rounded text-xs">
-                                <option value="">Comisionista</option>
-                                <option v-for="c in comisionistas" :key="c.id" :value="c.id">{{ c.nombre }} ({{ c.ci }})</option>
-                            </select>
+                            
+                            <!-- 1. AUTOCOMPLETE SUCURSAL -->
+                            <div class="relative">
+                                <input 
+                                    type="text" 
+                                    v-model="busquedaSucursal"
+                                    @focus="showSucursalDropdown = true"
+                                    @input="showSucursalDropdown = true"
+                                    placeholder="Buscar sucursal..."
+                                    class="px-2 py-1.5 border border-gray-300 rounded text-xs w-full focus:ring-1 focus:ring-primary-500 outline-none"
+                                >
+                                <button v-if="busquedaSucursal" @click="limpiarSeleccionSucursal" class="absolute right-2 top-1.5 text-gray-400">
+                                    <i class="fas fa-times text-[10px]"></i>
+                                </button>
+                                <div v-if="showSucursalDropdown && busquedaSucursal && sucursalesFiltradas.length > 0" 
+                                    class="absolute z-50 mt-1 w-full bg-white border rounded shadow-lg max-h-40 overflow-y-auto">
+                                    <div v-for="s in sucursalesFiltradas" :key="s.id" @click="seleccionarSucursalMayorista(s)" @mousedown.prevent
+                                        class="px-3 py-1.5 hover:bg-gray-50 cursor-pointer text-xs border-b last:border-0">
+                                        {{ s.nombre }}
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- 2. AUTOCOMPLETE COMISIONISTA (Server Side) -->
+                            <div class="relative" ref="comisionistaInputRef">
+                                <input 
+                                    type="text" 
+                                    v-model="busquedaComisionista"
+                                    @focus="abrirBusquedaComisionista"
+                                    @input="showComisionistaDropdown = true"
+                                    placeholder="Buscar comisionista..."
+                                    class="px-2 py-1.5 border border-gray-300 rounded text-xs w-full focus:ring-1 focus:ring-primary-500 outline-none"
+                                >
+                                <button v-if="busquedaComisionista" @click="limpiarSeleccionComisionista" class="absolute right-2 top-1.5 text-gray-400">
+                                    <i class="fas fa-times text-[10px]"></i>
+                                </button>
+
+                                <div v-if="showComisionistaDropdown" 
+                                    ref="comisionistaDropdownRef"
+                                    class="absolute z-50 mt-1 w-full bg-white border rounded shadow-lg max-h-40 overflow-y-auto">
+                                    
+                                    <div v-if="buscandoComisionista" class="px-3 py-2 text-center text-gray-400 text-xs">
+                                        <i class="fas fa-spinner fa-spin mr-1"></i> Buscando...
+                                    </div>
+                                    
+                                    <div v-else-if="comisionistasResultados.length === 0" class="px-3 py-2 text-center text-gray-400 text-xs">
+                                        No se encontraron resultados
+                                    </div>
+
+                                    <div v-else v-for="c in comisionistasResultados" :key="c.id" @click="seleccionarComisionista(c)" @mousedown.prevent
+                                        class="px-3 py-1.5 hover:bg-gray-50 cursor-pointer text-xs border-b last:border-0 flex flex-col">
+                                        <span class="font-bold">{{ c.nombre }}</span>
+                                        <span class="text-[10px] text-gray-500">{{ c.ci }}</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- 3. PRECIO -->
                             <input type="number" step="0.01" min="0" v-model.number="nuevaMayoristaPrecio"
-                                   placeholder="Precio" class="px-2 py-1.5 border rounded text-xs">
+                                placeholder="Precio" class="px-2 py-1.5 border border-gray-300 rounded text-xs w-full focus:ring-1 focus:ring-primary-500 outline-none">
+                            
+                            <!-- 4. BOTÓN AGREGAR -->
                             <button @click="agregarMayorista"
-                                    class="px-3 py-1.5 bg-emerald-600 text-white rounded text-xs hover:bg-emerald-700">
+                                    class="px-3 py-1.5 bg-emerald-600 text-white rounded text-xs hover:bg-emerald-700 transition font-medium">
                                 Agregar
                             </button>
                         </div>
                     </div>
 
-                    <!-- Lista -->
+                    <!-- Lista de precios mayoristas -->
                     <div v-if="Object.keys(cambiosMayorista).length === 0" class="text-center py-4 text-xs text-gray-400">
                         No hay precios mayoristas configurados.
                     </div>
@@ -373,12 +543,12 @@ const enviar = async () => {
                                 <p class="text-[10px] text-gray-500 truncate">{{ data.comisionista_nombre }} ({{ data.comisionista_ci }})</p>
                                 <p v-if="data.esNuevo" class="text-[9px] text-emerald-600 font-semibold">NUEVO</p>
                             </div>
-                            <div class="text-[10px] text-gray-500 w-20 text-right font-mono">
+                            <div class="text-[10px] text-gray-500 w-16 sm:w-20 text-right font-mono">
                                 {{ Number(data.anterior).toFixed(2) }}
                             </div>
                             <i class="fas fa-arrow-right text-[9px] text-gray-300"></i>
                             <input type="number" step="0.01" min="0" v-model.number="data.nuevo"
-                                   class="w-24 px-2 py-1 border rounded text-xs font-mono text-right">
+                                   class="w-20 sm:w-24 px-2 py-1 border rounded text-xs font-mono text-right focus:ring-1 focus:outline-none">
                             <button v-if="data.esNuevo" @click="quitarMayorista(key)"
                                     class="text-red-500 hover:text-red-700 p-1">
                                 <i class="fas fa-times text-[10px]"></i>
@@ -392,12 +562,12 @@ const enviar = async () => {
                     <label class="block text-[10px] font-medium text-gray-600 mb-1">Motivo (opcional)</label>
                     <textarea v-model="motivo" rows="2" maxlength="500"
                               placeholder="Ej. Ajuste por inflación, promoción, etc."
-                              class="w-full px-3 py-2 border rounded text-xs mb-2"
+                              class="w-full px-3 py-2 border rounded text-xs mb-2 focus:ring-1 focus:outline-none"
                               :style="{ borderColor: `var(--color-primary-300)` }"></textarea>
                     <label class="block text-[10px] font-medium text-gray-600 mb-1">Observación (opcional)</label>
                     <textarea v-model="observacion" rows="2" maxlength="500"
                               placeholder="Comentarios adicionales"
-                              class="w-full px-3 py-2 border rounded text-xs"
+                              class="w-full px-3 py-2 border rounded text-xs focus:ring-1 focus:outline-none"
                               :style="{ borderColor: `var(--color-primary-300)` }"></textarea>
                 </div>
 

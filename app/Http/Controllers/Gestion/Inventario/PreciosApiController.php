@@ -82,4 +82,24 @@ class PreciosApiController extends Controller
 
         return response()->json($solicitudes);
     }
+    public function buscarComisionistas(Request $request)
+    {
+        $term = $request->get('q', '');
+        
+        $query = \DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('todos_identificador');
+
+        if (!empty($term)) {
+            $query->where(function($q) use ($term) {
+                $q->where('Nombre', 'like', "%{$term}%")
+                ->orWhere('CI_NIT', 'like', "%{$term}%");
+            });
+        }
+
+        $resultados = $query->orderBy('Nombre')
+            ->limit(50) // Traemos solo los primeros 50 resultados
+            ->get(['IdIdentificador as id', 'CI_NIT as ci', 'Nombre as nombre']);
+
+        return response()->json($resultados);
+    }
 }
