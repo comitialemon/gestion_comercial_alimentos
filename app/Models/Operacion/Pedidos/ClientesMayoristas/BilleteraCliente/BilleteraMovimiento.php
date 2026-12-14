@@ -130,6 +130,7 @@ class BilleteraMovimiento extends Model
         return match ($this->Tipo) {
             'ABONO' => 'Abono',
             'CARGO' => 'Cargo por pedido',
+            'CARGO_REAPERTURA' => 'Cargo por reapertura',   // ✅ NUEVO
             'AJUSTE_POSITIVO' => 'Ajuste (+)',
             'AJUSTE_NEGATIVO' => 'Ajuste (−)',
             'ANULACION' => 'Anulación',
@@ -137,8 +138,8 @@ class BilleteraMovimiento extends Model
             'TRANSFERENCIA_IN' => 'Transferencia recibida',
             'TRANSFERENCIA_OUT' => 'Transferencia enviada',
             'VENCIMIENTO' => 'Vencimiento',
-            'COBRO_PENDIENTE' => 'Cobro de envío pendiente',  // ← NUEVO
-            'COBRO_ENVIO' => 'Cobro de envío',                // ← NUEVO
+            'COBRO_PENDIENTE' => 'Cobro de envío pendiente',
+            'COBRO_ENVIO' => 'Cobro de envío',
             default => $this->Tipo,
         };
     }

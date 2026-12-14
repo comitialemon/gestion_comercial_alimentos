@@ -1615,60 +1615,76 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
                 // PEDIDOS CLIENTES
                 // ============================================================
                 Route::prefix('pedidos-clientes')->group(function () {
+
+                    // ============================================================
+                    // 1. RUTAS ESTÁTICAS (sin {id}) — SIEMPRE VAN PRIMERO
+                    // ============================================================
+
                     // Lista de pedidos
                     Route::get('/', [PedidoClienteController::class, 'index'])
                         ->name('operacion.pedidos-clientes.pedidos.index');
-                    
+
                     // Crear nuevo pedido
                     Route::get('/create', [PedidoClienteController::class, 'create'])
                         ->name('operacion.pedidos-clientes.pedidos.create');
-                        
+
+                    // 🔥 Reabrir pedidos (VISTA) — estática, va antes de /{id}/...
+                    Route::get('/reabrir', [PedidoClienteController::class, 'reabrirPedidoVista'])
+                        ->name('operacion.pedidos-clientes.pedidos.reabrir.vista');
+
+                    // Reclamos
+                    Route::get('/mis-reclamos', [PedidoClienteController::class, 'misReclamos'])
+                        ->name('operacion.pedidos-clientes.pedidos.mis-reclamos');
+
+                    // ============================================================
+                    // 2. APIs ESTÁTICAS (sin {id}) — también van antes de /{id}/...
+                    // ============================================================
+
+                    // Verificar fecha de envío
                     Route::post('/verificar-fecha-envio', [PedidoClienteController::class, 'verificarFechaEnvio'])
                         ->name('operacion.pedidos-clientes.pedidos.verificar-fecha-envio');
-                        //reclamos
-                    Route::get('/mis-reclamos', [PedidoClienteController::class, 'misReclamos'])
-                       ->name('operacion.pedidos-clientes.pedidos.mis-reclamos');
 
-                    // ✅ NUEVO: API Validar hora límite para pedidos clientes mayoristas
+                    // Validar hora límite (clientes mayoristas)
                     Route::post('/api/validar-hora-limite', [PedidoClienteController::class, 'apiValidarHoraLimite'])
                         ->name('operacion.pedidos-clientes.api.validar-hora-limite');
-                    
-                    // ✅ API: Actualizar contenedor del carrito
+
+                    // Carrito: actualizar contenedor
                     Route::put('/carrito/contenedor', [PedidoClienteController::class, 'actualizarContenedor'])
                         ->name('operacion.pedidos-clientes.api.carrito.actualizar-contenedor');
 
-                    // API: Agregar al carrito
+                    // Carrito: agregar al carrito
                     Route::post('/carrito/agregar', [PedidoClienteController::class, 'agregarAlCarrito'])
                         ->name('operacion.pedidos-clientes.api.carrito.agregar');
-                        // ✅ NUEVO: Agregar N rejillas (producto único) al carrito
+
+                    // Carrito: agregar N rejillas (producto único)
                     Route::post('/carrito/agregar-rejillas', [PedidoClienteController::class, 'agregarRejillas'])
                         ->name('operacion.pedidos-clientes.api.carrito.agregar-rejillas');
 
-                    // ✅ NUEVO: Cambiar tipo de precio del borrador
+                    // Carrito: cambiar tipo de precio del borrador
                     Route::post('/carrito/cambiar-tipo-precio', [PedidoClienteController::class, 'cambiarTipoPrecio'])
                         ->name('operacion.pedidos-clientes.api.carrito.cambiar-tipo-precio');
 
-                    // ✅ NUEVO: Recalcular tipo de precio y devolver datos frescos (para Review)
-                    Route::post('/{id}/recalcular-tipo-precio', [PedidoClienteController::class, 'recalcularTipoPrecio'])
-                        ->name('operacion.pedidos-clientes.pedidos.recalcular-tipo-precio');
-
-                    // API: Eliminar del carrito
+                    // Carrito: eliminar detalle
                     Route::delete('/carrito/detalle/{id}', [PedidoClienteController::class, 'eliminarDelCarrito'])
                         ->name('operacion.pedidos-clientes.api.carrito.eliminar');
 
-                    // API: Vaciar carrito
+                    // Carrito: vaciar
                     Route::delete('/carrito/{id}/vaciar', [PedidoClienteController::class, 'vaciarCarrito'])
                         ->name('operacion.pedidos-clientes.api.carrito.vaciar');
 
-                    // API: Obtener productos de un contenedor (legado)
+                    // Contenedor: productos (legado)
                     Route::get('/contenedor/{id}/productos', [ContenedorController::class, 'getProductos'])
                         ->name('operacion.pedidos-clientes.api.contenedor-productos');
 
-                    // ✅ NUEVA API: Obtener productos de un contenedor con PRECIOS del operador
+                    // Contenedor: productos con precios del operador
                     Route::get('/contenedor/{id}/productos-precios', [PedidoClienteController::class, 'getProductosContenedorConPrecios'])
                         ->name('operacion.pedidos-clientes.api.contenedor-productos-precios');
 
-                    // ✅ API: Obtener detalles del pedido para el modal
+                    // ============================================================
+                    // 3. RUTAS CON {id} — VAN AL FINAL
+                    // ============================================================
+
+                    // Detalles del pedido (para modal)
                     Route::get('/{id}/detalles', [PedidoClienteController::class, 'getDetalles'])
                         ->name('operacion.pedidos-clientes.api.detalles');
 
@@ -1687,20 +1703,32 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
                     // PDF del pedido
                     Route::get('/{id}/pdf', [PedidoClienteController::class, 'generarPdf'])
                         ->name('operacion.pedidos-clientes.pedidos.pdf');
+
+                    // Progreso del pedido
                     Route::get('/{id}/progreso', [PedidoClienteController::class, 'getProgreso'])
                         ->name('operacion.pedidos-clientes.pedidos.progreso');
-                    //PAGO QR
+
+                    // Recalcular tipo de precio (para Review)
+                    Route::post('/{id}/recalcular-tipo-precio', [PedidoClienteController::class, 'recalcularTipoPrecio'])
+                        ->name('operacion.pedidos-clientes.pedidos.recalcular-tipo-precio');
+
+                    // PAGO QR
                     Route::post('/{id}/generar-qr', [PedidoClienteController::class, 'generarQRPedido'])
                         ->name('operacion.pedidos-clientes.pedidos.generar-qr');
-                    
+
                     Route::get('/{id}/estado-pago', [PedidoClienteController::class, 'verificarEstadoPago'])
                         ->name('operacion.pedidos-clientes.pedidos.estado-pago');
-                    
+
                     Route::post('/{id}/cancelar-qr', [PedidoClienteController::class, 'cancelarQRPedido'])
                         ->name('operacion.pedidos-clientes.pedidos.cancelar-qr');
-                        // ✅ NUEVO: Finalizar pedido con billetera (descuenta saldo, sin QR)
+
+                    // Finalizar pedido con billetera
                     Route::post('/{id}/finalizar-con-billetera', [PedidoClienteController::class, 'finalizarConBilletera'])
                         ->name('operacion.pedidos-clientes.pedidos.finalizar-con-billetera');
+
+                    // 🔥 Reabrir pedido (ACCIÓN) — con {idPedido}, va al final
+                    Route::post('/{idPedido}/reabrir', [PedidoClienteController::class, 'reabrirPedido'])
+                        ->name('operacion.pedidos-clientes.pedidos.reabrir');
                 });
                 
                 // ============================================================

@@ -938,11 +938,20 @@ class PedidoClienteController extends Controller
         }
 
         $totalUnidades = array_sum(array_column($request->productos, 'Cantidad'));
+        $capacidad = (float) $contenedor->CapacidadTotal;
 
-        if ((float) $totalUnidades > (float) $contenedor->CapacidadTotal) {
+        if ((float) $totalUnidades > $capacidad) {
             return response()->json([
                 'success' => false,
-                'message' => "La suma de productos ({$totalUnidades}) excede la capacidad del contenedor ({$contenedor->CapacidadTotal})"
+                'message' => "La suma de productos ({$totalUnidades}) excede la capacidad del contenedor ({$capacidad})"
+            ], 400);
+        }
+
+        if ((float) $totalUnidades < $capacidad) {
+            $faltante = $capacidad - (float) $totalUnidades;
+            return response()->json([
+                'success' => false,
+                'message' => "El contenedor debe llenarse completo. Capacidad: {$capacidad} und, ingresaste: {$totalUnidades} und. Faltan {$faltante} und."
             ], 400);
         }
 
@@ -1200,11 +1209,24 @@ class PedidoClienteController extends Controller
         $totalUnidades = array_sum(array_column($request->productos, 'Cantidad'));
 
         $contenedor = Contenedor::find($request->IdContenedor);
-        if (!$contenedor->EsProductoUnico && (float) $totalUnidades > (float) $contenedor->CapacidadTotal) {
-            return response()->json([
-                'success' => false,
-                'message' => "La suma de productos ({$totalUnidades}) excede la capacidad del contenedor ({$contenedor->CapacidadTotal})"
-            ], 400);
+
+        if (!$contenedor->EsProductoUnico) {
+            $capacidad = (float) $contenedor->CapacidadTotal;
+
+            if ((float) $totalUnidades > $capacidad) {
+                return response()->json([
+                    'success' => false,
+                    'message' => "La suma de productos ({$totalUnidades}) excede la capacidad del contenedor ({$capacidad})"
+                ], 400);
+            }
+
+            if ((float) $totalUnidades < $capacidad) {
+                $faltante = $capacidad - (float) $totalUnidades;
+                return response()->json([
+                    'success' => false,
+                    'message' => "El contenedor debe llenarse completo. Capacidad: {$capacidad} und, ingresaste: {$totalUnidades} und. Faltan {$faltante} und."
+                ], 400);
+            }
         }
 
         DB::beginTransaction();
@@ -1352,7 +1374,6 @@ class PedidoClienteController extends Controller
             ], 500);
         }
     }
-
     // ============================================================
     // REVISAR PEDIDO
     // ============================================================
@@ -1394,18 +1415,43 @@ class PedidoClienteController extends Controller
                     ->with('error', 'Tu usuario no tiene un Grupo de Clientes asignado.');
             }
 
-            // 🔥 AGRUPAMOS POR PRODUCTO
-            $detallesAgrupados = $pedido->detalles->groupBy('IdProducto')->map(function ($items) {
+            // 🔥 AGRUPAMOS POR CONTENEDOR
+            $detallesAgrupados = $pedido->detalles->groupBy('OrdenContenedor')->map(function($items, $orden) {
                 $primerItem = $items->first();
-                
+                $contenedor = $primerItem->contenedor;
+                $total = $items->sum('Cantidad');
+                $subtotal = $items->sum(function($item) {
+                    return $item->Cantidad * $item->Precio;
+                });
+
+                $subCliente = $primerItem->subClienteOperador;
+                $subClienteNombre = $subCliente
+                    ? ($subCliente->Alias ?: ($subCliente->identificador->Nombre ?? null))
+                    : null;
+
                 return [
-                    'IdProducto' => $primerItem->IdProducto,
-                    'Codigo' => $primerItem->producto ? $primerItem->producto->Codigo : '-',
-                    'Descripcion' => $primerItem->producto ? $primerItem->producto->Descripcion : 'Sin nombre',
-                    'CantidadTotal' => (float) $items->sum('Cantidad'),
-                    'Precio' => (float) $primerItem->Precio,
-                    'Subtotal' => (float) $items->sum(fn($i) => $i->Cantidad * $i->Precio),
-                    'IdGrupoAnalisis' => $primerItem->producto ? $primerItem->producto->IdGrupoAnalisis : null,
+                    'IdContenedor' => $primerItem->IdContenedor,
+                    'Codigo' => $contenedor ? $contenedor->Codigo : '-',
+                    'Orden' => intval($orden),
+                    'CapacidadTotal' => $contenedor ? $contenedor->CapacidadTotal : 0,
+                    'EsProductoUnico' => $contenedor ? (bool)$contenedor->EsProductoUnico : false,
+                    'IdSubClienteOperador' => $primerItem->IdSubClienteOperador,
+                    'SubClienteNombre' => $subClienteNombre,
+                    'productos' => $items->map(function($item) {
+                        return [
+                            'IdProducto' => $item->IdProducto,
+                            'Codigo' => $item->producto ? $item->producto->Codigo : '-',
+                            'Descripcion' => $item->producto ? $item->producto->Descripcion : '-',
+                            'Cantidad' => $item->Cantidad,
+                            'Precio' => $item->Precio,
+                            'Subtotal' => $item->Cantidad * $item->Precio,
+                            'IdGrupoAnalisis' => $item->producto ? $item->producto->IdGrupoAnalisis : null,
+                            'IdPedidoClienteDetalle' => $item->IdPedidoClienteDetalle,
+                        ];
+                    }),
+                    'total_unidades' => $total,
+                    'subtotal' => $subtotal,
+                    'esta_completo' => $total == ($contenedor ? $contenedor->CapacidadTotal : 0),
                 ];
             })->values();
 
@@ -1431,6 +1477,33 @@ class PedidoClienteController extends Controller
 
             $progresoGrupos = $this->calcularProgresoGrupos($pedido, $grupoCliente->IdGrupoCliente);
 
+            // ============================================================
+            // ✅ VALIDACIÓN: Contenedores completos
+            // ============================================================
+            $detallesPorContenedor = $pedido->detalles->groupBy('OrdenContenedor');
+            $contenedoresIncompletos = [];
+
+            foreach ($detallesPorContenedor as $orden => $items) {
+                $primerItem = $items->first();
+                $contenedor = $primerItem->contenedor;
+
+                if (!$contenedor) continue;
+
+                $totalUnidades = (float) $items->sum('Cantidad');
+                $capacidad = (float) $contenedor->CapacidadTotal;
+
+                if ($totalUnidades != $capacidad) {
+                    $contenedoresIncompletos[] = [
+                        'Codigo' => $contenedor->Codigo,
+                        'Capacidad' => $capacidad,
+                        'Actual' => $totalUnidades,
+                        'Faltante' => round($capacidad - $totalUnidades, 2),
+                    ];
+                }
+            }
+
+            $tieneContenedoresIncompletos = !empty($contenedoresIncompletos);
+
             $cumpleMinimos = collect($progresoGrupos)->every(function($item) {
                 return $item['Cumple'];
             });
@@ -1439,6 +1512,10 @@ class PedidoClienteController extends Controller
             $tieneProductosSinMinimo = !empty($productosSinMinimo);
 
             if ($tieneProductosSinMinimo) {
+                $cumpleMinimos = false;
+            }
+
+            if ($tieneContenedoresIncompletos) {
                 $cumpleMinimos = false;
             }
 
@@ -1468,23 +1545,44 @@ class PedidoClienteController extends Controller
                 ];
             }
 
+            // ============================================================
+            // 🔥 DETECTAR SI ES REAPERTURA (ya tuvo cobro anterior)
+            // ============================================================
+            $cobroAnterior = \App\Models\Operacion\Pedidos\ClientesMayoristas\BilleteraCliente\BilleteraMovimiento::where('IdPedidoCliente', $pedido->IdPedidoCliente)
+                ->whereIn('Tipo', ['CARGO', 'CARGO_REAPERTURA'])
+                ->sum('Monto');
+
+            $totalCobradoOriginal = abs((float) $cobroAnterior);
+            $esReapertura = $totalCobradoOriginal > 0;
+            $montoACobrar = $esReapertura
+                ? round((float) $totalGeneral - $totalCobradoOriginal, 2)
+                : (float) $totalGeneral;
+
             $billetera = $this->getBilleteraActivaDelOperador();
             $tieneBilleteraActiva = $billetera !== null;
 
             $billeteraInfo = null;
             if ($tieneBilleteraActiva) {
                 $saldoActual = (float) $billetera->SaldoActual;
-                $saldoSuficiente = $saldoActual >= (float) $totalGeneral;
+                $saldoSuficiente = $montoACobrar > 0 && $saldoActual >= $montoACobrar;
 
                 $billeteraInfo = [
                     'IdBilletera' => $billetera->IdBilletera,
                     'SaldoActual' => $saldoActual,
                     'SaldoFormateado' => number_format($saldoActual, 2, ',', '.'),
+
+                    // 🔥 Totales del pedido
+                    'TotalPedido' => (float) $totalGeneral,
+                    'YaCobrado' => $totalCobradoOriginal,
+                    'MontoACobrar' => $montoACobrar,
+                    'EsReapertura' => $esReapertura,
+
+                    // 🔥 Comparación contra el monto a cobrar (diferencia), no contra el total
                     'SaldoSuficiente' => $saldoSuficiente,
-                    'Faltante' => $saldoSuficiente ? 0 : round((float) $totalGeneral - $saldoActual, 2),
-                    'SaldoDespues' => $saldoSuficiente ? round($saldoActual - (float) $totalGeneral, 2) : null,
+                    'Faltante' => $saldoSuficiente ? 0 : round($montoACobrar - $saldoActual, 2),
+                    'SaldoDespues' => $saldoSuficiente ? round($saldoActual - $montoACobrar, 2) : null,
                     'SaldoDespuesFormateado' => $saldoSuficiente
-                        ? number_format($saldoActual - (float) $totalGeneral, 2, ',', '.')
+                        ? number_format($saldoActual - $montoACobrar, 2, ',', '.')
                         : null,
                 ];
             }
@@ -1499,7 +1597,7 @@ class PedidoClienteController extends Controller
             $costoEnvioActual = 0.0;
             $esGratisActual   = null;
             $fechaEntregaActual = $pedido->FechaEntrega;
-            
+
             $sucursalesEntregaOp = [];
             if ($esCiudad && $idIdentificador) {
                 $sucursalesEntregaOp = \App\Models\Operacion\Pedidos\ClientesMayoristas\SucursalEntrega::porContexto()
@@ -1521,7 +1619,7 @@ class PedidoClienteController extends Controller
 
             if ($esCiudad && $tipoEntregaActual !== 'recojo_fabrica' && $idIdentificador) {
                 $sucursalSeleccionada = $idSucursalEntregaActual ?: ($sucursalesEntregaOp[0]['IdSucursalEntrega'] ?? null);
-                
+
                 if ($sucursalSeleccionada) {
                     if ($fechaEntregaActual) {
                         $esGratisActual = PedidoClienteEnvioGratis::esFechaGratis(
@@ -1555,6 +1653,8 @@ class PedidoClienteController extends Controller
                 'progresoGrupos' => $progresoGrupos,
                 'cumpleMinimos' => $cumpleMinimos,
                 'productosSinMinimo' => $productosSinMinimo,
+                'contenedoresIncompletos' => $contenedoresIncompletos,
+                'tieneContenedoresIncompletos' => $tieneContenedoresIncompletos,
                 'tipoPrecio' => $pedido->TipoPrecio,
                 'subclientes' => $subclientes,
                 'horaLimite' => $horaLimite ? $horaLimite->Hora : null,
@@ -1562,6 +1662,9 @@ class PedidoClienteController extends Controller
                 'pagoPendiente' => $pagoPendiente,
                 'tieneBilleteraActiva' => $tieneBilleteraActiva,
                 'billeteraInfo' => $billeteraInfo,
+                'esReapertura' => $esReapertura,
+                'montoACobrar' => $montoACobrar,
+                'totalCobradoOriginal' => $totalCobradoOriginal,
                 'esCiudad' => $esCiudad,
                 'sucursalesEntrega' => $sucursalesEntregaOp,
                 'envioInfo' => [
@@ -1773,7 +1876,47 @@ class PedidoClienteController extends Controller
                 }
 
                 // ============================================================
-                // ✅ NUEVO: TipoEntrega + costo envío + Sucursal Entrega
+                // ✅ VALIDACIÓN: Todos los contenedores deben estar llenos
+                // ============================================================
+                $detallesPorContenedor = PedidoClienteDetalle::where('IdPedidoCliente', $pedido->IdPedidoCliente)
+                    ->get()
+                    ->groupBy('OrdenContenedor');
+
+                $contenedoresIncompletos = [];
+
+                foreach ($detallesPorContenedor as $orden => $items) {
+                    $primerItem = $items->first();
+                    $contenedor = Contenedor::find($primerItem->IdContenedor);
+
+                    if (!$contenedor) continue;
+
+                    $totalUnidades = (float) $items->sum('Cantidad');
+                    $capacidad = (float) $contenedor->CapacidadTotal;
+
+                    if ($totalUnidades != $capacidad) {
+                        $contenedoresIncompletos[] = [
+                            'Codigo' => $contenedor->Codigo,
+                            'Capacidad' => $capacidad,
+                            'Actual' => $totalUnidades,
+                            'Faltante' => round($capacidad - $totalUnidades, 2),
+                        ];
+                    }
+                }
+
+                if (!empty($contenedoresIncompletos)) {
+                    $conexion->rollBack();
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'No se puede finalizar. Hay contenedores incompletos.',
+                        'errores' => array_map(
+                            fn($c) => "• Contenedor {$c['Codigo']}: tiene {$c['Actual']} und de {$c['Capacidad']} und (faltan {$c['Faltante']} und)",
+                            $contenedoresIncompletos
+                        ),
+                    ], 422);
+                }
+
+                // ============================================================
+                // ✅ TipoEntrega + costo envío + Sucursal Entrega
                 // ============================================================
                 $fechaEntrega    = $request->input('FechaEntrega');
                 $idIdentificador = $this->getIdIdentificadorOperador();
@@ -1792,7 +1935,6 @@ class PedidoClienteController extends Controller
                 $esGratis   = false;
                 $costoEnvio = 0.0;
 
-                // Solo calcular envío si es ciudad Y NO es recojo
                 if ($esCiudad && $tipoEntrega !== 'recojo_fabrica' && $idIdentificador) {
                     if (!$idSucursalEntrega) {
                         $conexion->rollBack();
@@ -1845,38 +1987,173 @@ class PedidoClienteController extends Controller
                     'Observaciones'     => $request->input('Observaciones'),
                     'TipoPrecio'        => $request->input('TipoPrecio', $pedido->TipoPrecio),
                     'TipoEntrega'       => $tipoEntrega,
-                    'IdSucursalEntrega' => $idSucursalEntrega, // 🔥 NUEVO
+                    'IdSucursalEntrega' => $idSucursalEntrega,
                     'CostoEnvio'        => (float) $costoEnvio,
                     'EnvioGratis'       => $esGratis ? 1 : 0,
                     'TotalGeneral'      => $totalGeneral,
                 ]);
 
-                // 🔥 Flujo con billetera
+                // ============================================================
+                // 🔥 FLUJO CON BILLETERA
+                // ============================================================
                 if ($billetera) {
                     $billeteraConLock = BilleteraOperador::where('IdBilletera', $billetera->IdBilletera)
                         ->lockForUpdate()
                         ->first();
 
+                    // 🔥 DETECTAR SI ES REAPERTURA (ya tuvo un cobro anterior)
+                    //    Sumamos CARGO y CARGO_REAPERTURA para cubrir múltiples reaperturas
+                    $cobroAnterior = \App\Models\Operacion\Pedidos\ClientesMayoristas\BilleteraCliente\BilleteraMovimiento::where('IdPedidoCliente', $pedido->IdPedidoCliente)
+                        ->whereIn('Tipo', ['CARGO', 'CARGO_REAPERTURA'])
+                        ->sum('Monto');
+
+                    $totalCobradoOriginal = abs((float) $cobroAnterior);
+                    $esReapertura = $totalCobradoOriginal > 0;
+
+                    $montoACobrar = (float) $totalGeneral;
+
+                    if ($esReapertura) {
+                        $montoACobrar = round((float) $totalGeneral - $totalCobradoOriginal, 2);
+
+                        // 🔥 Solo se reabre para AUMENTAR. Si no hay diferencia positiva, error.
+                        if ($montoACobrar <= 0) {
+                            $conexion->rollBack();
+                            return response()->json([
+                                'success' => false,
+                                'message' => 'El pedido reabierto debe tener un total mayor al ya cobrado. Agrega más productos antes de finalizar.',
+                                'saldo_actual' => (float) $billeteraConLock->SaldoActual,
+                                'total_requerido' => 0,
+                                'tipo_finalizacion' => 'BILLETERA',
+                                'es_reapertura' => true,
+                            ], 422);
+                        }
+                    }
+
+                    // ============================================================
+                    // 🔥 CASO A: Reapertura → cobrar DIFERENCIA con CARGO_REAPERTURA
+                    // ============================================================
+                    if ($esReapertura) {
+                        $saldoActual = (float) $billeteraConLock->SaldoActual;
+
+                        if ($saldoActual < $montoACobrar) {
+                            $conexion->rollBack();
+                            return response()->json([
+                                'success' => false,
+                                'message' => sprintf(
+                                    'Saldo insuficiente para el ajuste. Tienes Bs. %s y necesitas Bs. %s (diferencia del pedido).',
+                                    number_format($saldoActual, 2),
+                                    number_format($montoACobrar, 2)
+                                ),
+                                'saldo_actual' => $saldoActual,
+                                'total_requerido' => $montoACobrar,
+                                'faltante' => round($montoACobrar - $saldoActual, 2),
+                                'tipo_finalizacion' => 'BILLETERA',
+                                'es_reapertura' => true,
+                            ], 422);
+                        }
+
+                        $saldoDespues = $saldoActual - $montoACobrar;
+
+                        $movimiento = \App\Models\Operacion\Pedidos\ClientesMayoristas\BilleteraCliente\BilleteraMovimiento::create([
+                            'IdBilletera' => $billeteraConLock->IdBilletera,
+                            'IdOperadorPedidoCliente' => $billeteraConLock->IdOperadorPedidoCliente,
+                            'IdOperador' => $billeteraConLock->IdOperador,
+                            'IdCliente' => $billeteraConLock->IdCliente,
+                            'IdSucursal' => $billeteraConLock->IdSucursal,
+                            'Tipo' => 'CARGO_REAPERTURA',
+                            'Monto' => -$montoACobrar,
+                            'SaldoAntes' => $saldoActual,
+                            'SaldoDespues' => $saldoDespues,
+                            'IdPedidoCliente' => $pedido->IdPedidoCliente,
+                            'IdMovimientoOrigen' => null,
+                            'Glosa' => "Cargo por reapertura - Pedido #{$pedido->NumeroPedido} (diferencia contenedor)",
+                            'Observaciones' => 'Diferencia por reapertura y corrección de contenedor',
+                            'OrigenPago' => 'SISTEMA',
+                            'ReferenciaPago' => null,
+                            'IdOperadorInserta' => $operadorId,
+                            'FechaMovimiento' => now(),
+                            'FechaCreacion' => now(),
+                        ]);
+
+                        $billeteraConLock->update([
+                            'SaldoActual' => $saldoDespues,
+                            'TotalConsumido' => (float) $billeteraConLock->TotalConsumido + $montoACobrar,
+                            'IdOperadorActualiza' => $operadorId,
+                            'FechaUltimaActualizacion' => now(),
+                        ]);
+
+                        $billeteraConLock->refresh();
+
+                        // 🔥 En reapertura NO se genera número nuevo. Se mantiene el original.
+                        $numeroFormateado = $pedido->NumeroPedido;
+
+                        $pedido->update([
+                            'EstadoPedido' => 'Pendiente',
+                            'ActivoInactivo' => 1,
+                            // 🔥 NO tocar 'NumeroPedido' (se mantiene el original)
+                            'IdOperadorActualiza' => $operadorId,
+                            'FechaActualiza' => now(),
+                        ]);
+
+                        $movimiento->update([
+                            'Glosa' => "Cargo por reapertura - Pedido #{$numeroFormateado} (diferencia contenedor)"
+                        ]);
+
+                        $responseData = [
+                            'success' => true,
+                            'tipo_finalizacion' => 'BILLETERA',
+                            'message' => "Pedido #{$numeroFormateado} ajustado. Se cobraron Bs. " . number_format($montoACobrar, 2) . " adicionales.",
+                            'pedido_id' => $pedido->IdPedidoCliente,
+                            'numero_pedido' => $numeroFormateado,
+                            'saldo_antes' => $saldoActual,
+                            'saldo_despues' => round($saldoDespues, 2),
+                            'monto_descontado' => $montoACobrar,
+                            'subtotal_pedido' => $subtotalPedido,
+                            'costo_envio' => (float) $costoEnvio,
+                            'envio_gratis' => $esGratis,
+                            'tipo_entrega' => $tipoEntrega,
+                            'es_reapertura' => true,
+                            'cobro_anterior' => $totalCobradoOriginal,
+                        ];
+
+                        $conexion->table('pedidos_clientes_operaciones_idempotentes')->insert([
+                            'IdempotencyKey' => $idempotencyKey,
+                            'IdPedidoCliente' => $pedido->IdPedidoCliente,
+                            'OperationType' => $operationType,
+                            'ResponsePayload' => json_encode($responseData),
+                            'IdOperador' => $operadorId,
+                            'CreatedAt' => now(),
+                        ]);
+
+                        $conexion->commit();
+                        $this->invalidarCacheBilletera($operadorId);
+
+                        return response()->json($responseData);
+                    }
+
+                    // ============================================================
+                    // 🔥 CASO B: Pedido NUEVO (no reapertura) → flujo normal con CARGO
+                    // ============================================================
                     $saldoActual = (float) $billeteraConLock->SaldoActual;
 
-                    if ($saldoActual < $totalGeneral) {
+                    if ($saldoActual < $montoACobrar) {
                         $conexion->rollBack();
                         return response()->json([
                             'success' => false,
                             'message' => sprintf(
                                 'Saldo insuficiente. Tienes Bs. %s y necesitas Bs. %s.',
                                 number_format($saldoActual, 2),
-                                number_format($totalGeneral, 2)
+                                number_format($montoACobrar, 2)
                             ),
                             'saldo_actual' => $saldoActual,
-                            'total_requerido' => $totalGeneral,
-                            'faltante' => round($totalGeneral - $saldoActual, 2),
+                            'total_requerido' => $montoACobrar,
+                            'faltante' => round($montoACobrar - $saldoActual, 2),
                             'tipo_finalizacion' => 'BILLETERA',
                         ], 422);
                     }
 
                     $movimiento = $billeteraConLock->descontarSaldo(
-                        $totalGeneral,
+                        $montoACobrar,
                         $pedido->IdPedidoCliente,
                         "Pedido Borrador #{$pedido->IdPedidoCliente}",
                         $operadorId
@@ -1900,12 +2177,12 @@ class PedidoClienteController extends Controller
                     $responseData = [
                         'success' => true,
                         'tipo_finalizacion' => 'BILLETERA',
-                        'message' => "Pedido #{$numeroFormateado} finalizado. Se descontaron Bs. " . number_format($totalGeneral, 2),
+                        'message' => "Pedido #{$numeroFormateado} finalizado. Se descontaron Bs. " . number_format($montoACobrar, 2),
                         'pedido_id' => $pedido->IdPedidoCliente,
                         'numero_pedido' => $numeroFormateado,
                         'saldo_antes' => $saldoActual,
-                        'saldo_despues' => round($saldoActual - $totalGeneral, 2),
-                        'monto_descontado' => $totalGeneral,
+                        'saldo_despues' => round($saldoActual - $montoACobrar, 2),
+                        'monto_descontado' => $montoACobrar,
                         'subtotal_pedido' => $subtotalPedido,
                         'costo_envio' => (float) $costoEnvio,
                         'envio_gratis' => $esGratis,
@@ -1927,7 +2204,9 @@ class PedidoClienteController extends Controller
                     return response()->json($responseData);
                 }
 
-                // 🔥 Flujo sin billetera (QR)
+                // ============================================================
+                // 🔥 FLUJO SIN BILLETERA (QR)
+                // ============================================================
                 $pagoAnterior = PedidoClientePago::where('IdPedidoCliente', $pedido->IdPedidoCliente)
                     ->where('Estado', 'PENDIENTE')
                     ->first();
@@ -2079,6 +2358,285 @@ class PedidoClienteController extends Controller
             ], 500);
         }
     }
+    // ============================================================
+    // 🔓 VISTA: Reabrir Pedidos (Admin)
+    //    Lista los pedidos reabribles del cliente + sucursal logueados,
+    //    agrupados por operador, separados en tabs Ciudad / Provincia.
+    // ============================================================
+    public function reabrirPedidoVista(Request $request)
+    {
+        $clienteId  = session('cliente_id');
+        $sucursalId = session('cliente_sucursal_id');
+
+        if (!$clienteId || !$sucursalId) {
+            return redirect()->route('operacion.pedidos-clientes.pedidos.index')
+                ->with('error', 'Tu sesión expiró. Por favor, vuelve a iniciar sesión.');
+        }
+
+        $tab = $request->input('tab', 'ciudad');
+        if (!in_array($tab, ['ciudad', 'provincia'])) {
+            $tab = 'ciudad';
+        }
+
+        $busqueda = trim((string) $request->input('buscar', ''));
+
+        // ============================================================
+        // 🔥 Query base: pedidos reabribles de ESTE cliente + sucursal
+        // ============================================================
+        $query = PedidoCliente::porContexto()
+            ->where('IdCliente', $clienteId)
+            ->where('IdSucursal', $sucursalId)
+            ->whereIn('EstadoPedido', ['Pendiente', 'Esperando Pago'])
+            ->where('ActivoInactivo', 1)
+            ->with(['cliente', 'sucursal']);
+
+        if ($busqueda !== '') {
+            $query->where(function ($q) use ($busqueda) {
+                $q->where('NumeroPedido', 'like', "%{$busqueda}%")
+                ->orWhere('Observaciones', 'like', "%{$busqueda}%");
+            });
+        }
+
+        $pedidos = $query->orderByDesc('IdPedidoCliente')->get();
+
+        // ============================================================
+        // 🔥 Calcular es_ciudad / es_provincia + contenedores incompletos
+        // ============================================================
+        $pedidos->transform(function ($pedido) use ($clienteId, $sucursalId) {
+            // Asignación del operador para esta sucursal
+            $asignacion = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('operacion_pedidos_operadores_clientes as opc')
+                ->join('todos_operador_sucursaldb as osdb', 'osdb.IdSucursalDB', '=', 'opc.IdSucursalDB')
+                ->where('opc.IdOperador', $pedido->IdOperador)
+                ->where('opc.IdCliente', $clienteId)
+                ->where('osdb.IdSucursal', $sucursalId)
+                ->first(['opc.Ciudad', 'opc.Provincia']);
+
+            $pedido->es_ciudad    = $asignacion ? (bool) $asignacion->Ciudad : false;
+            $pedido->es_provincia = $asignacion ? (bool) $asignacion->Provincia : false;
+
+            // Contenedores incompletos
+            $detallesPorContenedor = PedidoClienteDetalle::where('IdPedidoCliente', $pedido->IdPedidoCliente)
+                ->get()
+                ->groupBy('OrdenContenedor');
+
+            $contenedoresIncompletos = [];
+            foreach ($detallesPorContenedor as $orden => $items) {
+                $primerItem = $items->first();
+                $contenedor = Contenedor::find($primerItem->IdContenedor);
+                if (!$contenedor) continue;
+
+                $totalUnidades = (float) $items->sum('Cantidad');
+                $capacidad = (float) $contenedor->CapacidadTotal;
+
+                if ($totalUnidades != $capacidad) {
+                    $contenedoresIncompletos[] = [
+                        'Codigo' => $contenedor->Codigo,
+                        'Capacidad' => $capacidad,
+                        'Actual' => $totalUnidades,
+                        'Faltante' => round($capacidad - $totalUnidades, 2),
+                    ];
+                }
+            }
+
+            $pedido->contenedores_incompletos = $contenedoresIncompletos;
+            $pedido->tiene_contenedores_incompletos = !empty($contenedoresIncompletos);
+
+            return $pedido;
+        });
+
+        // ============================================================
+        // 🔥 Separar por tab (Ciudad / Provincia)
+        // ============================================================
+        $pedidosCiudad    = $pedidos->filter(fn($p) => $p->es_ciudad && !$p->es_provincia)->values();
+        $pedidosProvincia = $pedidos->filter(fn($p) => $p->es_provincia && !$p->es_ciudad)->values();
+
+        // Si un operador tiene ambas (raro), lo ponemos en Provincia
+        $pedidosAmbos = $pedidos->filter(fn($p) => $p->es_ciudad && $p->es_provincia)->values();
+        $pedidosProvincia = $pedidosProvincia->merge($pedidosAmbos)->values();
+
+        // ============================================================
+        // 🔥 Nombres de operadores en un solo query
+        // ============================================================
+        $idsOperadores = $pedidos->pluck('IdOperador')->unique()->values()->toArray();
+
+        $nombresOperadores = [];
+        if (!empty($idsOperadores)) {
+            $nombresOperadores = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('todos_operador as o')
+                ->join('todos_identificador as i', 'o.IdIdentificador', '=', 'i.IdIdentificador')
+                ->whereIn('o.IdOperador', $idsOperadores)
+                ->pluck('i.Nombre', 'o.IdOperador')
+                ->toArray();
+        }
+
+        // ============================================================
+        // 🔥 Agrupar por operador
+        // ============================================================
+        $agruparPorOperador = function ($pedidosCollection) use ($nombresOperadores) {
+            return $pedidosCollection
+                ->groupBy('IdOperador')
+                ->map(function ($grupo, $idOperador) use ($nombresOperadores) {
+                    $operadorNombre = $nombresOperadores[$idOperador] ?? 'Operador #' . $idOperador;
+
+                    return [
+                        'IdOperador' => $idOperador,
+                        'NombreOperador' => $operadorNombre,
+                        'TotalPedidos' => $grupo->count(),
+                        'TotalConIncompletos' => $grupo->filter(fn($p) => $p->tiene_contenedores_incompletos)->count(),
+                        'TotalGeneral' => round($grupo->sum('TotalGeneral'), 2),
+                        'Pedidos' => $grupo->values()->map(function ($p) {
+                            return [
+                                'IdPedidoCliente' => $p->IdPedidoCliente,
+                                'NumeroPedido' => $p->NumeroPedido,
+                                'EstadoPedido' => $p->EstadoPedido,
+                                'FechaPedido' => $p->FechaPedido?->format('Y-m-d H:i:s'),
+                                'TotalGeneral' => (float) $p->TotalGeneral,
+                                'TotalUnidades' => (float) $p->TotalUnidades,
+                                'TotalContenedores' => (int) $p->TotalContenedores,
+                                'TieneIncompletos' => $p->tiene_contenedores_incompletos,
+                                'ContenedoresIncompletos' => $p->contenedores_incompletos,
+                                'Sucursal' => $p->sucursal ? $p->sucursal->Nombre : null,
+                                'Cliente' => $p->cliente ? $p->cliente->Nombre : null,
+                            ];
+                        }),
+                    ];
+                })
+                ->values();
+        };
+
+        $gruposCiudad    = $agruparPorOperador($pedidosCiudad);
+        $gruposProvincia = $agruparPorOperador($pedidosProvincia);
+
+        return Inertia::render('Operacion/ClientesMayoristas/PedidosClientes/ReabrirPedido', [
+            'tabInicial'      => $tab,
+            'busqueda'        => $busqueda,
+            'gruposCiudad'    => $gruposCiudad,
+            'gruposProvincia' => $gruposProvincia,
+            'totales'         => [
+                'ciudad'    => [
+                    'pedidos'     => $pedidosCiudad->count(),
+                    'operadores'  => $gruposCiudad->count(),
+                    'incompletos' => $pedidosCiudad->filter(fn($p) => $p->tiene_contenedores_incompletos)->count(),
+                ],
+                'provincia' => [
+                    'pedidos'     => $pedidosProvincia->count(),
+                    'operadores'  => $gruposProvincia->count(),
+                    'incompletos' => $pedidosProvincia->filter(fn($p) => $p->tiene_contenedores_incompletos)->count(),
+                ],
+            ],
+        ]);
+    }
+    // ============================================================
+    // 🔓 REABRIR PEDIDO (Admin)
+    // ============================================================
+    public function reabrirPedido(Request $request, $idPedido)
+    {
+        $clienteId  = session('cliente_id');
+        $sucursalId = session('cliente_sucursal_id');
+        $operadorId = session('operador_id');
+
+        $conexion = DB::connection('mysql_gestion_comercial_alimentos');
+
+        try {
+            $conexion->beginTransaction();
+
+            $pedido = PedidoCliente::where('IdCliente', $clienteId)
+                ->where('IdSucursal', $sucursalId)
+                ->where('IdPedidoCliente', $idPedido)
+                ->lockForUpdate()
+                ->first();
+
+            if (!$pedido) {
+                $conexion->rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Pedido no encontrado o no tienes permiso.'
+                ], 404);
+            }
+
+            if (!in_array($pedido->EstadoPedido, ['Pendiente', 'Esperando Pago'])) {
+                $conexion->rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Solo se pueden reabrir pedidos en estado Pendiente o Esperando Pago. Estado actual: ' . $pedido->EstadoPedido
+                ], 422);
+            }
+
+            if ($pedido->ActivoInactivo == 0) {
+                $conexion->rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Este pedido ya está reabierto (Borrador).'
+                ], 422);
+            }
+
+            // 🔥 Verificar si el pedido fue pagado por QR (no billetera)
+            $pagoQR = \App\Models\Operacion\Pedidos\ClientesMayoristas\PedidoClientePago::where('IdPedidoCliente', $pedido->IdPedidoCliente)
+                ->where('Estado', 'PAGADO')
+                ->exists();
+
+            if ($pagoQR) {
+                $conexion->rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'No se pueden reabrir pedidos pagados por QR. Solo pedidos pagados con billetera.'
+                ], 422);
+            }
+
+            $estadoAnterior     = $pedido->EstadoPedido;
+            $totalOriginal      = (float) $pedido->TotalGeneral;
+            $numeroPedido       = $pedido->NumeroPedido;
+            $idOperadorOriginal = $pedido->IdOperador;
+
+            $pedido->update([
+                'EstadoPedido'         => 'Borrador',
+                'ActivoInactivo'       => 0,
+                'IdOperadorActualiza'  => $operadorId,
+                'FechaActualiza'       => now(),
+            ]);
+
+            try {
+                \App\Models\Operacion\Pedidos\ClientesMayoristas\HistorialPedido::create([
+                    'IdPedidoCliente' => $pedido->IdPedidoCliente,
+                    'EstadoAnterior'  => $estadoAnterior,
+                    'EstadoNuevo'     => 'Borrador',
+                    'Observacion'     => "Pedido reabierto por admin (operador original: #{$idOperadorOriginal}) para corregir contenedores. Total original: Bs. {$totalOriginal}",
+                    'IdOperador'      => $operadorId,
+                    'FechaCambio'     => now(),
+                ]);
+            } catch (\Exception $e) {
+                Log::warning('No se pudo registrar historial de reapertura', [
+                    'IdPedidoCliente' => $pedido->IdPedidoCliente,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+
+            $conexion->commit();
+
+            return response()->json([
+                'success'        => true,
+                'message'        => "Pedido #{$numeroPedido} reabierto. El operador #{$idOperadorOriginal} podrá editarlo en su carrito. Al finalizar se cobrará solo la diferencia.",
+                'pedido_id'      => $pedido->IdPedidoCliente,
+                'numero_pedido'  => $numeroPedido,
+                'total_original' => $totalOriginal,
+                'id_operador'    => $idOperadorOriginal,
+            ]);
+
+        } catch (\Exception $e) {
+            $conexion->rollBack();
+            Log::error('Error al reabrir pedido', [
+                'IdPedidoCliente' => $idPedido,
+                'error' => $e->getMessage(),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Error al reabrir: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
     public function generarQRPedido(Request $request, $idPedido)
     {
         return $this->finalizarPedido($request, $idPedido);

@@ -63,7 +63,8 @@ const puedeAgregar = computed(() => {
     return !loading.value &&
            productosAgregados.value.length > 0 &&
            !excedeCapacidad.value &&
-           totalUnidadesSeleccionadas.value > 0
+           totalUnidadesSeleccionadas.value > 0 &&
+           estaCompleto.value   // ✅ exige contenedor lleno
 })
 
 const porcentajeCompletado = computed(() => {
@@ -189,19 +190,38 @@ const actualizarCantidad = (producto, event) => {
         return
     }
 
-    // 🔥 Si escribe un número que no es múltiplo de 45, lo ajustamos al múltiplo más cercano
-    if (cantidad > 0 && cantidad % PASO !== 0) {
-        cantidad = Math.round(cantidad / PASO) * PASO
-    }
-
     const otrasUnidades = totalUnidadesSeleccionadas.value - (producto.Cantidad || 0)
     const disponible = capacidadTotalContenedor.value - otrasUnidades
 
-    if (cantidad > disponible) {
-        // Si el ajuste supera el límite, lo bajamos al múltiplo de 45 que sí quepa
-        cantidad = Math.floor(disponible / PASO) * PASO
-        if (cantidad < 0) cantidad = 0
+    // 🔥 CASO 1: El usuario escribe EXACTAMENTE lo que falta para completar el contenedor
+    //    Se acepta tal cual (aunque no sea múltiplo de 45)
+    if (cantidad > 0 && cantidad === disponible && disponible > 0) {
+        // se acepta exacto → no se ajusta
     }
+    // 🔥 CASO 2: No es múltiplo de 45 → se ajusta al múltiplo más cercano
+    //    (hacia abajo si el más cercano excede el disponible)
+    else if (cantidad > 0 && cantidad % PASO !== 0) {
+        const multiploCercano = Math.round(cantidad / PASO) * PASO
+        if (multiploCercano <= disponible) {
+            cantidad = multiploCercano
+        } else {
+            cantidad = Math.floor(disponible / PASO) * PASO
+        }
+    }
+    // 🔥 CASO 3: Es múltiplo de 45 pero excede el disponible
+    //    → bajamos al múltiplo inferior que sí quepa
+    else if (cantidad > disponible) {
+        cantidad = Math.floor(disponible / PASO) * PASO
+    }
+
+    // 🔥 CASO ESPECIAL: Si el disponible es menor que 45 y el usuario escribió algo > 0,
+    //    solo se permite si escribió exactamente el disponible (que es el caso 1)
+    //    Si no, se queda en 0
+    if (cantidad > disponible) {
+        cantidad = disponible < PASO ? 0 : Math.floor(disponible / PASO) * PASO
+    }
+
+    if (cantidad < 0) cantidad = 0
 
     producto.Cantidad = cantidad
     input.value = cantidad
@@ -211,13 +231,20 @@ const actualizarCantidad = (producto, event) => {
 const incrementarCantidad = (producto) => {
     const actual = producto.Cantidad || 0
     const PASO = 45
-    
+
     const otrasUnidades = totalUnidadesSeleccionadas.value - actual
     const disponible = capacidadTotalContenedor.value - otrasUnidades
 
     if (actual < disponible) {
-        // Suma de 45 en 45, sin pasar el límite disponible
-        producto.Cantidad = Math.min(actual + PASO, disponible)
+        const siguiente = actual + PASO
+
+        // 🔥 Si sumar 45 excede el disponible, completamos con lo que falte
+        if (siguiente >= disponible) {
+            producto.Cantidad = disponible
+        } else {
+            producto.Cantidad = siguiente
+        }
+
         recalcularTotal()
         validarCapacidad()
     }
@@ -712,6 +739,14 @@ onUnmounted(() => {
                     <span v-else-if="productosAgregados.length === 0" class="text-gray-400">
                         <i class="fas fa-info-circle mr-1"></i> Agrega productos para continuar
                     </span>
+                    <span v-else-if="!estaCompleto && !excedeCapacidad" class="text-amber-600">
+                        <i class="fas fa-exclamation-circle mr-1"></i>
+                        Faltan {{ totalRestante }} und para llenar el contenedor ({{ totalUnidadesSeleccionadas }}/{{ formatearNumero(capacidadTotalContenedor) }})
+                    </span>
+                    <span v-else-if="excedeCapacidad" class="text-red-600">
+                        <i class="fas fa-times-circle mr-1"></i>
+                        Excede la capacidad por {{ totalUnidadesSeleccionadas - capacidadTotalContenedor }} und
+                    </span>
                     <span v-else class="text-emerald-600">
                         <i class="fas fa-check-circle mr-1"></i> {{ productosAgregados.length }} producto(s) · {{ totalUnidadesSeleccionadas }} und
                         <span v-if="subClienteSeleccionado" class="text-primary-600 ml-1">
@@ -729,6 +764,7 @@ onUnmounted(() => {
                         :disabled="!puedeAgregar || errorCarga || !idIdentificador"
                         class="px-4 py-1.5 bg-primary-600 hover:bg-primary-700 text-white rounded-md text-xs font-medium transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 flex-1 sm:flex-none justify-center">
                         <i v-if="loading" class="fas fa-spinner fa-spin text-[10px]"></i>
+                        <i v-else-if="estaCompleto" class="fas fa-check text-[10px]"></i>
                         <i v-else class="fas fa-save text-[10px]"></i>
                         {{ loading ? 'Cargando...' : (modoEdicion ? 'Actualizar' : 'Agregar') }}
                         <span v-if="productosAgregados.length > 0" class="bg-white/25 rounded-full px-1.5 py-0.5 text-[9px] font-bold">

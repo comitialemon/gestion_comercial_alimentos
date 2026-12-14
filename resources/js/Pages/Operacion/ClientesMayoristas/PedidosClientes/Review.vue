@@ -5,6 +5,8 @@ import { router } from '@inertiajs/vue3'
 import AppLayout from '@/Layouts/AppLayout.vue'
 import axios from 'axios'
 import ConfirmModal from './ConfirmModal.vue'
+import CreateModalProductos from './CreateModalProductos.vue'
+import CreateModalContenedorProductoUnico from './CreateModalContenedorProductoUnico.vue'
 import PagoQRModal from './PagoQRModal.vue'
 
 defineOptions({ layout: AppLayout })
@@ -21,6 +23,8 @@ const props = defineProps({
     progresoGrupos: { type: Array, default: () => [] },
     cumpleMinimos: { type: Boolean, default: true },
     productosSinMinimo: { type: Array, default: () => [] },
+    contenedoresIncompletos: { type: Array, default: () => [] },
+    tieneContenedoresIncompletos: { type: Boolean, default: false },
     tipoPrecio: { type: String, default: 'sin_factura' },
     subclientes: { type: Array, default: () => [] },
     horaLimite: { type: [Number, String], default: null },
@@ -31,6 +35,9 @@ const props = defineProps({
     envioInfo: { type: Object, default: null },
     esCiudad: { type: Boolean, default: false },
     sucursalesEntrega: { type: Array, default: () => [] },
+    esReapertura: { type: Boolean, default: false },
+    montoACobrar: { type: Number, default: 0 },
+    totalCobradoOriginal: { type: Number, default: 0 },
 })
 
 // ==================== ESTADO ====================
@@ -46,7 +53,6 @@ const cambiandoTipoPrecio = ref(false)
 const tipoEntrega = ref(props.pedido?.TipoEntrega || 'envio')
 const esRecojoFabrica = computed(() => tipoEntrega.value === 'recojo_fabrica')
 
-// 🔥 INICIALIZAMOS EN NULL PARA QUE OBLIGUE A ELEGIR
 const idSucursalEntregaSeleccionada = ref(null)
 
 const horaActualCliente = ref(new Date())
@@ -60,16 +66,47 @@ const saldoBilleteraLocal = ref(props.billeteraInfo?.SaldoActual ?? null)
 
 const progresoLocal = ref([...(props.progresoGrupos || [])])
 const productosSinMinimoLocal = ref([...(props.productosSinMinimo || [])])
+const contenedoresIncompletosLocal = ref([...(props.contenedoresIncompletos || [])])
 
-// 🔥 CARGAMOS LOS PRODUCTOS AGRUPADOS DIRECTAMENTE
 const detallesLocal = ref(
     (props.detallesAgrupados || []).map(item => ({
         ...item,
-        CantidadTotal: Number(item.CantidadTotal) || 0,
-        Precio: Number(item.Precio) || 0,
-        Subtotal: (Number(item.CantidadTotal) || 0) * (Number(item.Precio) || 0),
+        productos: (item.productos || []).map(p => ({
+            ...p,
+            Cantidad: Number(p.Cantidad) || 0,
+            Precio: Number(p.Precio) || 0,
+            Subtotal: (Number(p.Cantidad) || 0) * (Number(p.Precio) || 0),
+        })),
     }))
 )
+
+const productosConsolidados = computed(() => {
+    const agrupado = {};
+    detallesLocal.value.forEach(contenedor => {
+        (contenedor.productos || []).forEach(prod => {
+            const id = prod.IdProducto;
+            if (!agrupado[id]) {
+                agrupado[id] = {
+                    IdProducto: id,
+                    Codigo: prod.Codigo,
+                    Descripcion: prod.Descripcion,
+                    CantidadTotal: 0,
+                    Precio: prod.Precio,
+                    Subtotal: 0,
+                    IdGrupoAnalisis: prod.IdGrupoAnalisis || null,
+                };
+            }
+            agrupado[id].CantidadTotal += Number(prod.Cantidad) || 0;
+            agrupado[id].Subtotal += Number(prod.Subtotal) || 0;
+        });
+    });
+    return Object.values(agrupado).sort((a, b) => a.Descripcion.localeCompare(b.Descripcion));
+})
+
+const modalEdicionVisible = ref(false)
+const modalEdicionProductoUnicoVisible = ref(false)
+const esProductoUnicoEdicion = ref(false)
+const contenedorSeleccionado = ref(null)
 
 const pedidoYaFinalizado = ref(false)
 const idempotencyKey = ref(null)
@@ -105,6 +142,11 @@ onMounted(() => {
 
     if (props.pedido?.FechaEntrega) {
         fechaEntrega.value = normalizarFecha(props.pedido.FechaEntrega) || props.pedido.FechaEntrega
+    }
+
+    // 🔥 Inicializar sucursal de entrega si viene en el pedido
+    if (props.pedido?.IdSucursalEntrega) {
+        idSucursalEntregaSeleccionada.value = props.pedido.IdSucursalEntrega
     }
 })
 
@@ -274,17 +316,21 @@ const fraseBanner = computed(() => {
 const totalUnidades = computed(() => {
     let total = 0
     detallesLocal.value.forEach(item => {
-        total += Number(item.CantidadTotal) || 0
+        (item.productos || []).forEach(p => {
+            total += Number(p.Cantidad) || 0
+        })
     })
     return total
 })
 
-const totalContenedores = computed(() => props.pedido?.TotalContenedores || 0)
+const totalContenedores = computed(() => detallesLocal.value.length)
 
 const totalGeneral = computed(() => {
     let total = 0
     detallesLocal.value.forEach(item => {
-        total += Number(item.Subtotal) || 0
+        (item.productos || []).forEach(p => {
+            total += (Number(p.Cantidad) || 0) * (Number(p.Precio) || 0)
+        })
     })
     return total
 })
@@ -315,12 +361,11 @@ const sucursalSeleccionadaInfo = computed(() => {
 const esGratisLocal = computed(() => {
     if (tipoEntrega.value === 'recojo_fabrica' || !props.esCiudad) return false;
     if (!sucursalSeleccionadaInfo.value) return false;
-    
+
     if (fechaEntrega.value) {
         const date = new Date(fechaEntrega.value + 'T00:00:00');
         let diaSemana = date.getDay();
         if (diaSemana === 0) diaSemana = 7;
-        
         return sucursalSeleccionadaInfo.value.DiasGratis.includes(diaSemana);
     }
     return false;
@@ -329,7 +374,6 @@ const esGratisLocal = computed(() => {
 const costoEnvioLocal = computed(() => {
     if (tipoEntrega.value === 'recojo_fabrica' || !props.esCiudad) return 0;
     if (!sucursalSeleccionadaInfo.value) return 0;
-    
     if (esGratisLocal.value) return 0;
     return Number(sucursalSeleccionadaInfo.value.Precio) || 0;
 })
@@ -405,9 +449,8 @@ const cumpleTodos = computed(() =>
     progresoLocal.value.length === 0 || gruposQueNoCumplen.value.length === 0
 )
 
-const tieneProductosSinMinimo = computed(() => {
-    return productosSinMinimoLocal.value.length > 0
-})
+const tieneProductosSinMinimo = computed(() => productosSinMinimoLocal.value.length > 0)
+const tieneContenedoresIncompletos = computed(() => contenedoresIncompletosLocal.value.length > 0)
 
 const getProgresoProducto = (idProducto) => {
     return progresoLocal.value.find(
@@ -421,22 +464,30 @@ const getProgresoGrupo = (idGrupo) => {
     ) || null
 }
 
-// 🔥 Saldo (usa totalAPagar)
+// ==================== BILLETERA (CON REAPERTURA) ====================
+// 🔥 Monto real a cobrar en billetera (diferencia si es reapertura)
+const montoACobrarBilletera = computed(() => {
+    if (props.esReapertura) {
+        return Math.max(0, Number(props.montoACobrar) || 0)
+    }
+    return Number(totalAPagar.value) || 0
+})
+
 const saldoSuficiente = computed(() => {
     if (!props.tieneBilleteraActiva) return false
     if (saldoBilleteraLocal.value === null) return false
-    return saldoBilleteraLocal.value >= totalAPagar.value
+    return saldoBilleteraLocal.value >= montoACobrarBilletera.value
 })
 
 const faltanteBilletera = computed(() => {
     if (saldoBilleteraLocal.value === null) return 0
-    const faltante = totalAPagar.value - saldoBilleteraLocal.value
+    const faltante = montoACobrarBilletera.value - saldoBilleteraLocal.value
     return faltante > 0 ? faltante : 0
 })
 
 const saldoDespues = computed(() => {
     if (saldoBilleteraLocal.value === null) return null
-    const despues = saldoBilleteraLocal.value - totalAPagar.value
+    const despues = saldoBilleteraLocal.value - montoACobrarBilletera.value
     return despues >= 0 ? despues : 0
 })
 
@@ -445,6 +496,7 @@ const puedeFinalizar = computed(() => {
     if (pedidoYaFinalizado.value) return false
     if (detallesLocal.value.length === 0) return false
     if (tieneProductosSinMinimo.value) return false
+    if (tieneContenedoresIncompletos.value) return false
     if (!cumpleTodos.value) return false
     if (fechaVacia.value) return false
     if (fechaEsInvalida.value) return false
@@ -459,6 +511,7 @@ const textoBoton = computed(() => {
     if (loading.value) return 'Procesando...'
     if (validandoHoraLimite.value) return 'Validando hora...'
     if (tieneProductosSinMinimo.value) return 'Productos sin mínimo'
+    if (tieneContenedoresIncompletos.value) return 'Contenedores incompletos'
     if (fechaVacia.value) return 'Selecciona fecha'
     if (fechaEsInvalida.value) return 'Fecha inválida'
     if (fechaEsManana.value && fueraDeHoraLimite.value) return 'Hora límite excedida'
@@ -495,6 +548,7 @@ const recargarProgreso = async () => {
         if (response.data.success) {
             progresoLocal.value = response.data.data.progresoGrupos || []
             productosSinMinimoLocal.value = response.data.data.productosSinMinimo || []
+            contenedoresIncompletosLocal.value = response.data.data.contenedoresIncompletos || []
         }
     } catch (error) {
         console.error('❌ Error recargando progreso:', error)
@@ -592,14 +646,16 @@ const cambiarTipoPrecio = async (nuevoTipo) => {
             if (Array.isArray(response.data.detalles_agrupados)) {
                 detallesLocal.value = response.data.detalles_agrupados.map(item => ({
                     ...item,
-                    CantidadTotal: Number(item.CantidadTotal) || 0,
-                    Precio: Number(item.Precio) || 0,
-                    Subtotal: (Number(item.CantidadTotal) || 0) * (Number(item.Precio) || 0),
+                    productos: (item.productos || []).map(p => ({
+                        ...p,
+                        Cantidad: Number(p.Cantidad) || 0,
+                        Precio: Number(p.Precio) || 0,
+                        Subtotal: (Number(p.Cantidad) || 0) * (Number(p.Precio) || 0),
+                    })),
                 }))
             }
 
             await recargarProgreso()
-
             toast?.success('Éxito', 'Precios recalculados correctamente')
         } else {
             toast?.error('Error', response.data.message || 'Error al cambiar tipo de precio')
@@ -632,6 +688,14 @@ const abrirModalConfirmacion = async () => {
         return
     }
 
+    if (tieneContenedoresIncompletos.value) {
+        const items = contenedoresIncompletosLocal.value
+            .map(c => `Contenedor ${c.Codigo}: ${c.Actual}/${c.Capacidad} und (faltan ${c.Faltante})`)
+            .join('\n')
+        toast?.error('Contenedores incompletos', `No se puede finalizar:\n${items}`)
+        return
+    }
+
     if (!cumpleTodos.value) {
         const items = gruposQueNoCumplen.value.map(g => {
             const tipo = g.Tipo === 'producto' ? 'Producto' : 'Grupo'
@@ -649,7 +713,6 @@ const abrirModalConfirmacion = async () => {
     const horaOk = await validarHoraLimite()
     if (!horaOk) return
 
-    // 🔥 VALIDACIÓN DE SUCURSAL OBLIGATORIA
     if (props.esCiudad && tipoEntrega.value === 'envio' && !idSucursalEntregaSeleccionada.value) {
         toast?.error('Falta Sucursal de Entrega', 'Debes seleccionar a qué sucursal se enviará el pedido.')
         return
@@ -658,7 +721,9 @@ const abrirModalConfirmacion = async () => {
     if (props.tieneBilleteraActiva && !saldoSuficiente.value) {
         toast?.error(
             'Saldo insuficiente',
-            `Tienes Bs. ${formatearPrecio(saldoBilleteraLocal.value)} y necesitas Bs. ${formatearPrecio(totalAPagar.value)}. Contacta al encargado para recargar.`
+            props.esReapertura
+                ? `Necesitas Bs. ${formatearPrecio(montoACobrarBilletera.value)} (diferencia) y tienes Bs. ${formatearPrecio(saldoBilleteraLocal.value)}. Faltan Bs. ${formatearPrecio(faltanteBilletera.value)}.`
+                : `Tienes Bs. ${formatearPrecio(saldoBilleteraLocal.value)} y necesitas Bs. ${formatearPrecio(totalAPagar.value)}. Contacta al encargado para recargar.`
         )
         return
     }
@@ -733,8 +798,12 @@ const finalizarPedido = async () => {
         }
     } catch (error) {
         console.error('❌ Error:', error)
-        const mensaje = error.response?.data?.message || 'Error al finalizar'
-        toast?.error('Error', mensaje)
+        const data = error.response?.data
+        if (data?.errores && Array.isArray(data.errores) && data.errores.length > 0) {
+            toast?.error(data.message || 'No se puede finalizar', data.errores.join('\n'))
+        } else {
+            toast?.error('Error', data?.message || 'Error al finalizar')
+        }
     } finally {
         loading.value = false
     }
@@ -771,6 +840,169 @@ const onQRExpirado = () => {
     idempotencyKey.value = null
     toast?.warning('QR expirado', 'El QR expiró. Genera uno nuevo.')
 }
+
+// ==================== EDICIÓN ====================
+const abrirModalEdicion = (item) => {
+    if (pedidoYaFinalizado.value) {
+        toast?.error('Pedido finalizado', 'No se puede editar un pedido ya finalizado.')
+        return
+    }
+
+    const esRejilla = item.EsProductoUnico === true || item.CapacidadTotal === 0
+
+    contenedorSeleccionado.value = {
+        IdContenedor: item.IdContenedor,
+        CapacidadTotal: item.CapacidadTotal,
+        Codigo: item.Codigo,
+        TipoContenedor: item.TipoContenedor || '',
+        EsProductoUnico: esRejilla,
+        _datosEdicion: {
+            IdPedidoCliente: props.pedido.IdPedidoCliente,
+            IdContenedor: item.IdContenedor,
+            OrdenContenedor: item.Orden,
+            IdSubClienteOperador: item.IdSubClienteOperador,
+            productos: item.productos.map(p => ({
+                IdProducto: p.IdProducto,
+                Cantidad: p.Cantidad,
+                Precio: p.Precio,
+                IdGrupoAnalisis: p.IdGrupoAnalisis || null,
+            }))
+        }
+    }
+
+    if (esRejilla) {
+        esProductoUnicoEdicion.value = true
+        modalEdicionProductoUnicoVisible.value = true
+    } else {
+        esProductoUnicoEdicion.value = false
+        modalEdicionVisible.value = true
+    }
+}
+
+const actualizarContenedor = async (data) => {
+    if (pedidoYaFinalizado.value) return
+
+    loading.value = true
+    try {
+        const payload = {
+            ...data,
+            IdSubClienteOperador: data.IdSubClienteOperador
+                ? Number(data.IdSubClienteOperador)
+                : null
+        }
+
+        const response = await axios.put(
+            '/operacion/pedidos/clientes-mayoristas/pedidos-clientes/carrito/contenedor',
+            payload
+        )
+
+        if (response.data.success) {
+            actualizarDetalleLocal(data, payload)
+            await recargarProgreso()
+            toast?.success('Éxito', 'Contenedor actualizado correctamente')
+        } else {
+            toast?.error('Error', response.data.message || 'Error al actualizar')
+        }
+    } catch (error) {
+        console.error('Error:', error)
+        toast?.error('Error', error.response?.data?.message || 'Error al actualizar el contenedor')
+    } finally {
+        loading.value = false
+        modalEdicionVisible.value = false
+        modalEdicionProductoUnicoVisible.value = false
+    }
+}
+
+const actualizarDetalleLocal = (data, payload) => {
+    const orden = Number(data.OrdenContenedor)
+    const index = detallesLocal.value.findIndex(item => Number(item.Orden) === orden)
+
+    if (index === -1) return
+
+    const contenedorActual = detallesLocal.value[index]
+
+    const subCliente = props.subclientes.find(
+        s => Number(s.IdSubClienteOperador) === Number(payload.IdSubClienteOperador)
+    )
+
+    const nuevosProductos = data.productos
+        .filter(p => Number(p.Cantidad) > 0)
+        .map(p => {
+            const productoOriginal = contenedorActual.productos.find(
+                op => op.IdProducto === p.IdProducto
+            ) || {}
+
+            return {
+                ...productoOriginal,
+                IdProducto: p.IdProducto,
+                Cantidad: Number(p.Cantidad),
+                Precio: Number(p.Precio),
+                IdGrupoAnalisis: p.IdGrupoAnalisis || productoOriginal.IdGrupoAnalisis || null,
+                Subtotal: Number(p.Cantidad) * Number(p.Precio)
+            }
+        })
+
+    const totalUnidadesCalc = nuevosProductos.reduce((sum, p) => sum + (Number(p.Cantidad) || 0), 0)
+    const subtotal = nuevosProductos.reduce((sum, p) => sum + (Number(p.Cantidad) || 0) * (Number(p.Precio) || 0), 0)
+
+    if (nuevosProductos.length === 0) {
+        detallesLocal.value = detallesLocal.value.filter(
+            d => Number(d.Orden) !== orden
+        )
+    } else {
+        detallesLocal.value[index] = {
+            ...contenedorActual,
+            IdSubClienteOperador: payload.IdSubClienteOperador,
+            SubClienteNombre: subCliente ? subCliente.Nombre : null,
+            productos: nuevosProductos,
+            total_unidades: totalUnidadesCalc,
+            subtotal: subtotal
+        }
+    }
+
+    detallesLocal.value = [...detallesLocal.value]
+}
+
+const eliminarContenedor = async (item) => {
+    if (pedidoYaFinalizado.value) {
+        toast?.error('Pedido finalizado', 'No se puede eliminar un contenedor de un pedido finalizado.')
+        return
+    }
+
+    const detalleId = item.productos[0]?.IdPedidoClienteDetalle
+    if (!detalleId) {
+        toast?.error('Error', 'No se pudo identificar el contenedor')
+        return
+    }
+
+    if (!confirm('¿Eliminar este contenedor del pedido?')) return
+
+    loading.value = true
+    try {
+        const response = await axios.delete(
+            `/operacion/pedidos/clientes-mayoristas/pedidos-clientes/carrito/detalle/${detalleId}`
+        )
+
+        if (response.data.success) {
+            detallesLocal.value = detallesLocal.value.filter(
+                d => Number(d.Orden) !== Number(item.Orden)
+            )
+            await recargarProgreso()
+            toast?.success('Éxito', 'Contenedor eliminado')
+
+            if (detallesLocal.value.length === 0) {
+                router.visit('/operacion/pedidos/clientes-mayoristas/pedidos-clientes/create', {
+                    replace: true,
+                })
+            }
+        }
+    } catch (error) {
+        console.error('Error:', error)
+        toast?.error('Error', error.response?.data?.message || 'Error al eliminar el contenedor')
+    } finally {
+        loading.value = false
+    }
+}
 </script>
 
 <template>
@@ -793,15 +1025,20 @@ const onQRExpirado = () => {
                                 <span class="text-[10px] bg-primary-100 text-primary-700 px-2 py-0.5 rounded-full font-medium">
                                     #{{ pedido?.NumeroPedido && pedido.NumeroPedido !== '0' ? pedido.NumeroPedido : 'Nuevo' }}
                                 </span>
+                                <span v-if="esReapertura" class="text-[9px] bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full font-bold">
+                                    <i class="fas fa-unlock mr-0.5"></i> Reabierto
+                                </span>
                             </h1>
                             <p class="text-xs text-gray-500">
-                                {{ tieneBilleteraActiva ? 'Confirma los productos y finaliza el pedido' : 'Confirma los productos y genera el QR de pago' }}
+                                {{ esReapertura
+                                    ? 'Pedido reabierto. Al finalizar se cobrará solo la diferencia.'
+                                    : (tieneBilleteraActiva ? 'Confirma los productos y finaliza el pedido' : 'Confirma los productos y genera el QR de pago') }}
                             </p>
                         </div>
                     </div>
                 </div>
 
-                <!-- 🔥 BANNER DE BILLETERA -->
+                <!-- BANNER DE BILLETERA -->
                 <div
                     v-if="tieneBilleteraActiva"
                     class="mb-3 rounded-xl border-2 overflow-hidden"
@@ -841,9 +1078,17 @@ const onQRExpirado = () => {
                             <p class="text-[10px] uppercase text-amber-600 font-semibold">Envío</p>
                             <p class="font-bold text-amber-700 tabular-nums">Bs. {{ formatearPrecio(costoEnvioLocal) }}</p>
                         </div>
+                        <div v-if="esReapertura" class="col-span-2 sm:col-span-1">
+                            <p class="text-[10px] uppercase text-blue-600 font-semibold">Ya cobrado</p>
+                            <p class="font-bold text-blue-700 tabular-nums">Bs. {{ formatearPrecio(totalCobradoOriginal) }}</p>
+                        </div>
                         <div>
-                            <p class="text-[10px] uppercase text-gray-500 font-semibold">Total a pagar</p>
-                            <p class="font-bold text-gray-800 tabular-nums">Bs. {{ formatearPrecio(totalAPagar) }}</p>
+                            <p class="text-[10px] uppercase text-gray-500 font-semibold">
+                                {{ esReapertura ? 'Diferencia a cobrar' : 'Total a pagar' }}
+                            </p>
+                            <p class="font-bold text-gray-800 tabular-nums">
+                                Bs. {{ formatearPrecio(esReapertura ? montoACobrarBilletera : totalAPagar) }}
+                            </p>
                         </div>
                         <div v-if="saldoSuficiente">
                             <p class="text-[10px] uppercase text-emerald-600 font-semibold">Saldo después</p>
@@ -858,7 +1103,16 @@ const onQRExpirado = () => {
                     <div v-if="!saldoSuficiente" class="px-4 pb-3">
                         <div class="bg-red-100 border border-red-200 rounded-lg p-2.5 text-[11px] text-red-800">
                             <i class="fas fa-info-circle mr-1"></i>
-                            <strong>Saldo insuficiente.</strong> Contacta al encargado para recargar tu billetera. No podrás finalizar el pedido hasta que tengas saldo suficiente.
+                            <strong>Saldo insuficiente.</strong>
+                            <span v-if="esReapertura">
+                                Necesitas Bs. {{ formatearPrecio(montoACobrarBilletera) }} (diferencia) y tienes Bs. {{ formatearPrecio(saldoBilleteraLocal) }}.
+                                Faltan Bs. {{ formatearPrecio(faltanteBilletera) }}.
+                            </span>
+                            <span v-else>
+                                Necesitas Bs. {{ formatearPrecio(totalAPagar) }} y tienes Bs. {{ formatearPrecio(saldoBilleteraLocal) }}.
+                                Faltan Bs. {{ formatearPrecio(faltanteBilletera) }}.
+                            </span>
+                            Contacta al encargado para recargar tu billetera.
                         </div>
                     </div>
                 </div>
@@ -926,67 +1180,6 @@ const onQRExpirado = () => {
                             }"
                             v-html="fraseBanner"
                         ></p>
-
-                        <details class="mt-2 group">
-                            <summary
-                                class="text-[10px] cursor-pointer font-semibold flex items-center gap-1 opacity-90 hover:opacity-100 select-none"
-                                :class="{
-                                    'text-emerald-700': estadoBanner === 'ok',
-                                    'text-amber-700': estadoBanner === 'cerca',
-                                    'text-red-700': estadoBanner === 'bloqueado' || estadoBanner === 'fechaInvalida',
-                                    'text-blue-700': estadoBanner === 'lejana',
-                                    'text-slate-600': estadoBanner === 'sinFecha'
-                                }"
-                            >
-                                <i class="fas fa-chevron-right text-[8px] transition-transform group-open:rotate-90"></i>
-                                Ver cómo funciona la hora límite
-                            </summary>
-
-                            <div
-                                class="mt-2 p-2.5 bg-white/70 rounded-lg border space-y-2"
-                                :class="{
-                                    'border-emerald-200': estadoBanner === 'ok',
-                                    'border-amber-200': estadoBanner === 'cerca',
-                                    'border-red-200': estadoBanner === 'bloqueado' || estadoBanner === 'fechaInvalida',
-                                    'border-blue-200': estadoBanner === 'lejana',
-                                    'border-slate-200': estadoBanner === 'sinFecha'
-                                }"
-                            >
-                                <div class="flex items-start gap-2">
-                                    <span class="text-sm flex-shrink-0">🕐</span>
-                                    <div>
-                                        <p class="text-[10px] font-bold text-gray-700">Regla principal</p>
-                                        <p class="text-[10px] text-gray-600">
-                                            Si quieres entrega <strong>mañana</strong>, tu pedido debe hacerse
-                                            <strong>antes de las {{ horaFormateada }}</strong>.
-                                        </p>
-                                    </div>
-                                </div>
-
-                                <div class="flex items-start gap-2">
-                                    <span class="text-sm flex-shrink-0">📅</span>
-                                    <div class="flex-1">
-                                        <p class="text-[10px] font-bold text-gray-700 mb-1">Ejemplos según la hora</p>
-                                        <div class="space-y-1">
-                                            <div class="flex items-center gap-1.5 text-[10px]">
-                                                <span class="text-emerald-600 font-bold">✅</span>
-                                                <span class="text-gray-600">
-                                                    Antes de las <strong>{{ horaFormateada }}</strong>
-                                                    → Puedes pedir para <strong>mañana</strong>
-                                                </span>
-                                            </div>
-                                            <div class="flex items-center gap-1.5 text-[10px]">
-                                                <span class="text-red-600 font-bold">❌</span>
-                                                <span class="text-gray-600">
-                                                    Después de las <strong>{{ horaFormateada }}</strong>
-                                                    → Solo para <strong>pasado mañana</strong> en adelante
-                                                </span>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </details>
                     </div>
                 </div>
 
@@ -1061,6 +1254,30 @@ const onQRExpirado = () => {
                     </div>
                 </div>
 
+                <!-- ALERTA: CONTENEDORES INCOMPLETOS -->
+                <div v-else-if="tieneContenedoresIncompletos" class="bg-amber-50 border-l-4 border-amber-600 rounded-xl p-3 mb-3">
+                    <div class="flex items-start gap-2">
+                        <i class="fas fa-box-open text-amber-600 text-base flex-shrink-0 mt-0.5"></i>
+                        <div class="flex-1 min-w-0">
+                            <h3 class="font-bold text-amber-800 text-xs">Contenedores incompletos</h3>
+                            <p class="text-[10px] text-amber-700 mt-0.5">
+                                Los siguientes contenedores no están llenos. Debes completarlos antes de finalizar:
+                            </p>
+                            <ul class="mt-1.5 space-y-0.5">
+                                <li v-for="c in contenedoresIncompletosLocal" :key="c.Codigo"
+                                    class="text-[10px] text-amber-700 flex items-start gap-1.5">
+                                    <i class="fas fa-circle text-[5px] mt-1.5 flex-shrink-0"></i>
+                                    <span>
+                                        <strong>Contenedor {{ c.Codigo }}:</strong>
+                                        tiene {{ c.Actual }} und de {{ c.Capacidad }} und
+                                        <span class="opacity-70">(faltan {{ c.Faltante }} und)</span>
+                                    </span>
+                                </li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- ALERTA DE MÍNIMOS FALTANTES -->
                 <div v-else-if="!cumpleTodos" class="bg-red-50 border-l-4 border-red-500 rounded-xl p-3 mb-3">
                     <div class="flex items-start gap-2">
@@ -1113,9 +1330,11 @@ const onQRExpirado = () => {
                         <div class="flex-1">
                             <h3 class="font-bold text-emerald-800 text-xs">¡Todo listo!</h3>
                             <p class="text-[10px] text-emerald-700">
-                                {{ tieneBilleteraActiva
-                                    ? 'Todos los mínimos están cumplidos. Puedes finalizar el pedido.'
-                                    : 'Todos los mínimos están cumplidos. Puede generar el QR.' }}
+                                {{ esReapertura
+                                    ? 'Todos los mínimos están cumplidos. Puedes finalizar y se cobrará la diferencia.'
+                                    : (tieneBilleteraActiva
+                                        ? 'Todos los mínimos están cumplidos. Puedes finalizar el pedido.'
+                                        : 'Todos los mínimos están cumplidos. Puede generar el QR.') }}
                             </p>
                         </div>
                     </div>
@@ -1155,14 +1374,14 @@ const onQRExpirado = () => {
                         </div>
                     </div>
 
-                    <!-- PRODUCTOS AGRUPADOS -->
-                    <div class="p-3 border-b border-gray-200">
+                    <!-- PRODUCTOS CONSOLIDADOS -->
+                    <div class="p-3 border-b border-gray-200 bg-primary-50/20">
                         <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
                             <h2 class="text-xs font-semibold text-gray-700 flex items-center gap-1.5">
                                 <i class="fas fa-boxes text-primary-500 text-[10px]"></i>
-                                Productos
+                                Resumen de Productos
                                 <span class="text-[10px] text-gray-400 font-normal">
-                                    ({{ detallesLocal.length }} producto{{ detallesLocal.length !== 1 ? 's' : '' }} · {{ formatearNumero(totalUnidades) }} und)
+                                    ({{ productosConsolidados.length }} producto{{ productosConsolidados.length !== 1 ? 's' : '' }} · {{ formatearNumero(totalUnidades) }} und)
                                 </span>
                             </h2>
                             <span class="text-[10px] font-bold text-primary-600 bg-primary-50 px-2 py-0.5 rounded-full">
@@ -1170,8 +1389,7 @@ const onQRExpirado = () => {
                             </span>
                         </div>
 
-                        <div v-if="detallesLocal.length === 0" class="text-center text-gray-400 py-8">
-                            <i class="fas fa-inbox text-2xl mb-1 block"></i>
+                        <div v-if="productosConsolidados.length === 0" class="text-center text-gray-400 py-6">
                             <p class="text-xs">No hay productos en este pedido</p>
                         </div>
 
@@ -1188,7 +1406,7 @@ const onQRExpirado = () => {
                                 </thead>
                                 <tbody class="divide-y divide-gray-100">
                                     <tr
-                                        v-for="producto in detallesLocal"
+                                        v-for="producto in productosConsolidados"
                                         :key="producto.IdProducto"
                                         class="hover:bg-gray-50/80 transition"
                                         :class="{
@@ -1230,8 +1448,129 @@ const onQRExpirado = () => {
                                 </tbody>
                             </table>
                         </div>
+                    </div>
 
-                        <!-- RESUMEN TOTALES -->
+                    <!-- DETALLE POR CONTENEDORES -->
+                    <div class="p-3 border-b border-gray-200">
+                        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                            <h2 class="text-xs font-semibold text-gray-700 flex items-center gap-1.5">
+                                <i class="fas fa-layer-group text-primary-500 text-[10px]"></i>
+                                Detalle por Contenedores
+                                <span class="text-[10px] text-gray-400 font-normal">
+                                    ({{ totalContenedores }} contenedor{{ totalContenedores !== 1 ? 'es' : '' }})
+                                </span>
+                            </h2>
+                        </div>
+
+                        <div v-if="detallesLocal.length === 0" class="text-center text-gray-400 py-8">
+                            <i class="fas fa-inbox text-2xl mb-1 block"></i>
+                            <p class="text-xs">No hay productos en este pedido</p>
+                        </div>
+
+                        <div v-else class="space-y-2">
+                            <div
+                                v-for="(item, idx) in detallesLocal"
+                                :key="idx"
+                                class="border border-gray-200 rounded-lg overflow-hidden bg-white"
+                            >
+                                <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-gray-50 border-b border-gray-200">
+                                    <div class="flex items-center gap-1.5 flex-wrap min-w-0 flex-1">
+                                        <span class="text-[9px] font-mono bg-primary-600 text-white px-1.5 py-0.5 rounded font-bold flex-shrink-0">
+                                            #{{ idx + 1 }}
+                                        </span>
+                                        <span class="font-semibold text-gray-800 text-xs truncate">{{ item.Codigo }}</span>
+                                        <span class="text-[9px] text-gray-500 bg-white px-1.5 py-0.5 rounded border border-gray-200 flex-shrink-0">
+                                            Cap: {{ formatearNumero(item.CapacidadTotal) }}
+                                        </span>
+                                        <span
+                                            v-if="item.SubClienteNombre"
+                                            class="text-[9px] text-blue-700 bg-blue-100 px-1.5 py-0.5 rounded-full font-medium flex-shrink-0"
+                                        >
+                                            <i class="fas fa-user-tag mr-0.5"></i>
+                                            {{ item.SubClienteNombre }}
+                                        </span>
+                                    </div>
+                                    <div class="flex items-center gap-1.5 flex-shrink-0">
+                                        <span class="text-[10px] text-gray-500">
+                                            {{ formatearNumero(item.total_unidades) }} und
+                                        </span>
+                                        <span class="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded-full">
+                                            Bs. {{ formatearPrecio(item.subtotal || 0) }}
+                                        </span>
+                                        <button @click="abrirModalEdicion(item)" class="px-1.5 py-0.5 bg-primary-500 hover:bg-primary-600 text-white rounded text-[9px] transition" title="Editar">
+                                            <i class="fas fa-pencil-alt"></i>
+                                        </button>
+                                        <button @click="eliminarContenedor(item)" class="px-1.5 py-0.5 bg-red-500 hover:bg-red-600 text-white rounded text-[9px] transition" title="Eliminar">
+                                            <i class="fas fa-trash-alt"></i>
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div
+                                    v-if="item.productos.length > 0 && item.productos[0].IdGrupoAnalisis && getProgresoGrupo(item.productos[0].IdGrupoAnalisis)"
+                                    class="px-3 py-1.5 border-b flex items-center gap-2 flex-wrap"
+                                    :class="getProgresoGrupo(item.productos[0].IdGrupoAnalisis).Cumple
+                                        ? 'bg-green-50/40 border-green-100'
+                                        : 'bg-indigo-50/40 border-indigo-100'"
+                                >
+                                    <i class="fas fa-layer-group text-[10px]"
+                                       :class="getProgresoGrupo(item.productos[0].IdGrupoAnalisis).Cumple ? 'text-green-500' : 'text-indigo-500'"></i>
+                                    <span class="text-[10px] font-bold"
+                                          :class="getProgresoGrupo(item.productos[0].IdGrupoAnalisis).Cumple ? 'text-green-700' : 'text-indigo-700'">
+                                        Mínimo del grupo:
+                                    </span>
+                                    <span class="text-[10px] font-bold tabular-nums"
+                                          :class="getProgresoGrupo(item.productos[0].IdGrupoAnalisis).Cumple ? 'text-green-600' : 'text-indigo-600'">
+                                        {{ formatearNumero(getProgresoGrupo(item.productos[0].IdGrupoAnalisis).CantidadPedida) }}
+                                        /
+                                        {{ formatearNumero(getProgresoGrupo(item.productos[0].IdGrupoAnalisis).CantidadMinima) }}
+                                    </span>
+                                    <span v-if="!getProgresoGrupo(item.productos[0].IdGrupoAnalisis).Cumple"
+                                          class="text-[9px] text-orange-600 font-medium bg-orange-100 px-1.5 py-0.5 rounded-full">
+                                        <i class="fas fa-exclamation-circle mr-0.5"></i>
+                                        faltan {{ formatearNumero(getProgresoGrupo(item.productos[0].IdGrupoAnalisis).Falta) }}
+                                    </span>
+                                    <span v-else class="text-[9px] text-green-600 font-medium bg-green-100 px-1.5 py-0.5 rounded-full">
+                                        <i class="fas fa-check-circle mr-0.5"></i>
+                                        Cumple
+                                    </span>
+                                </div>
+
+                                <div class="overflow-x-auto">
+                                    <table class="w-full text-left border-collapse text-xs">
+                                        <thead>
+                                            <tr class="border-b border-gray-200 bg-gray-50/50 text-[9px] font-semibold text-gray-400 uppercase tracking-wider">
+                                                <th class="py-1.5 px-3">Producto</th>
+                                                <th class="py-1.5 px-3 text-right w-14">Cant.</th>
+                                                <th class="py-1.5 px-3 text-right w-20">Precio</th>
+                                                <th class="py-1.5 px-3 text-right w-24 text-primary-600">Subtotal</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody class="divide-y divide-gray-100">
+                                            <tr
+                                                v-for="producto in item.productos"
+                                                :key="producto.IdProducto"
+                                                class="hover:bg-gray-50/80 transition"
+                                            >
+                                                <td class="py-1.5 px-3 text-gray-700 truncate max-w-[260px]" :title="producto.Descripcion">
+                                                    {{ producto.Descripcion }}
+                                                </td>
+                                                <td class="py-1.5 px-3 text-right font-medium text-gray-800 tabular-nums">
+                                                    {{ formatearNumero(producto.Cantidad) }}
+                                                </td>
+                                                <td class="py-1.5 px-3 text-right text-gray-600 tabular-nums">
+                                                    Bs. {{ formatearPrecio(producto.Precio || 0) }}
+                                                </td>
+                                                <td class="py-1.5 px-3 text-right font-bold text-primary-600 tabular-nums">
+                                                    Bs. {{ formatearPrecio((Number(producto.Cantidad) || 0) * (Number(producto.Precio) || 0)) }}
+                                                </td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+
                         <div v-if="detallesLocal.length > 0" class="mt-3 pt-3 border-t-2 border-primary-200 flex justify-end">
                             <div class="flex items-center gap-4 sm:gap-6 flex-wrap justify-end">
                                 <div class="text-right">
@@ -1252,7 +1591,6 @@ const onQRExpirado = () => {
 
                     <!-- FECHA + TIPO ENTREGA + OBSERVACIONES -->
                     <div class="p-3 space-y-3">
-                        <!-- 🔥 TIPO DE ENTREGA (solo ciudad) -->
                         <div v-if="esCiudad" class="flex flex-col sm:flex-row items-start sm:items-center gap-2">
                             <div class="w-32 flex-shrink-0">
                                 <label class="text-[10px] font-medium text-gray-500">Tipo de entrega</label>
@@ -1281,7 +1619,6 @@ const onQRExpirado = () => {
                             </div>
                         </div>
 
-                        <!-- 🔥 SELECTOR DE SUCURSAL DE ENTREGA -->
                         <div v-if="esCiudad && !esRecojoFabrica && sucursalesEntrega.length > 0" class="flex flex-col sm:flex-row items-start sm:items-center gap-2">
                             <div class="w-32 flex-shrink-0">
                                 <label class="text-[10px] font-medium text-gray-500">
@@ -1310,7 +1647,6 @@ const onQRExpirado = () => {
                             </div>
                         </div>
 
-                        <!-- FECHA ENTREGA -->
                         <div class="flex flex-col sm:flex-row items-start sm:items-center gap-2">
                             <div class="w-32 flex-shrink-0">
                                 <label class="text-[10px] font-medium text-gray-500">
@@ -1347,7 +1683,6 @@ const onQRExpirado = () => {
                             </div>
                         </div>
 
-                        <!-- Banner de envío (solo ciudad y NO recojo) -->
                         <div v-if="esCiudad && !esRecojoFabrica && envioInfo" class="mt-2 p-3 rounded-lg border"
                             :class="esGratisLocal ? 'bg-emerald-50 border-emerald-200' : 'bg-amber-50 border-amber-200'">
                             <div class="flex items-center gap-2">
@@ -1373,7 +1708,6 @@ const onQRExpirado = () => {
                             </div>
                         </div>
 
-                        <!-- Aviso recojo (solo ciudad) -->
                         <div v-if="esCiudad && esRecojoFabrica" class="mt-2 p-3 rounded-lg border bg-blue-50 border-blue-200">
                             <div class="flex items-center gap-2">
                                 <i class="fas fa-warehouse text-blue-600"></i>
@@ -1383,7 +1717,6 @@ const onQRExpirado = () => {
                             </div>
                         </div>
 
-                        <!-- Total con envío (solo ciudad + envío con costo) -->
                         <div v-if="esCiudad && !esRecojoFabrica && !esGratisLocal && costoEnvioLocal > 0"
                              class="mt-2 p-2.5 bg-amber-100 border border-amber-300 rounded-lg flex items-center justify-between">
                             <span class="text-xs font-bold text-amber-900">
@@ -1433,6 +1766,7 @@ const onQRExpirado = () => {
                             <i v-if="loading || validandoHoraLimite" class="fas fa-spinner fa-spin text-[10px]"></i>
                             <i v-else-if="pedidoYaFinalizado" class="fas fa-check-circle text-[10px]"></i>
                             <i v-else-if="tieneProductosSinMinimo" class="fas fa-ban text-[10px]"></i>
+                            <i v-else-if="tieneContenedoresIncompletos" class="fas fa-box-open text-[10px]"></i>
                             <i v-else-if="fechaEsInvalida" class="fas fa-exclamation-triangle text-[10px]"></i>
                             <i v-else-if="fechaEsManana && fueraDeHoraLimite" class="fas fa-clock text-[10px]"></i>
                             <i v-else-if="tieneBilleteraActiva && !saldoSuficiente" class="fas fa-wallet text-[10px]"></i>
@@ -1448,17 +1782,50 @@ const onQRExpirado = () => {
             </div>
         </div>
 
-        <!-- 🎯 MODAL DE CONFIRMACIÓN -->
+        <!-- MODAL DE CONFIRMACIÓN -->
         <ConfirmModal
             v-model:visible="modalConfirmacionVisible"
             title="Finalizar Pedido"
             :message="tieneBilleteraActiva
-                ? `Se descontarán Bs. ${formatearPrecio(totalAPagar)} de tu billetera.\n\nSaldo actual: Bs. ${formatearPrecio(saldoBilleteraLocal)}\nSaldo después: Bs. ${formatearPrecio(saldoDespues)}\n\n¿Confirmas finalizar el pedido?`
+                ? (esReapertura
+                    ? `Se cobrará la DIFERENCIA de Bs. ${formatearPrecio(montoACobrarBilletera)} de tu billetera.\n\nTotal del pedido: Bs. ${formatearPrecio(totalGeneral)}\nYa cobrado: Bs. ${formatearPrecio(totalCobradoOriginal)}\nDiferencia: Bs. ${formatearPrecio(montoACobrarBilletera)}\n\nSaldo actual: Bs. ${formatearPrecio(saldoBilleteraLocal)}\nSaldo después: Bs. ${formatearPrecio(saldoDespues)}\n\n¿Confirmas finalizar el pedido?`
+                    : `Se descontarán Bs. ${formatearPrecio(totalAPagar)} de tu billetera.\n\nSaldo actual: Bs. ${formatearPrecio(saldoBilleteraLocal)}\nSaldo después: Bs. ${formatearPrecio(saldoDespues)}\n\n¿Confirmas finalizar el pedido?`)
                 : `Se generará un código QR por Bs. ${formatearPrecio(totalAPagar)}.${esCiudad && !esRecojoFabrica && !esGratisLocal && costoEnvioLocal > 0 ? ` (incluye Bs. ${formatearPrecio(costoEnvioLocal)} de envío)` : ''}\n\nEl cliente deberá escanearlo y pagarlo para que el pedido se registre.`"
-            :confirm-text="tieneBilleteraActiva ? 'Sí, finalizar' : 'Sí, generar QR'"
+            :confirm-text="tieneBilleteraActiva ? (esReapertura ? 'Sí, cobrar diferencia' : 'Sí, finalizar') : 'Sí, generar QR'"
             cancel-text="Cancelar"
             type="success"
             @confirm="finalizarPedido"
+        />
+
+        <!-- MODAL DE EDICIÓN NORMAL -->
+        <CreateModalProductos
+            v-if="!esProductoUnicoEdicion"
+            :visible="modalEdicionVisible"
+            :contenedor="contenedorSeleccionado"
+            :idIdentificador="idIdentificador"
+            :modoEdicion="true"
+            :datosEdicion="contenedorSeleccionado?._datosEdicion || null"
+            :subclientes="subclientes"
+            :nombreOperador="operadorNombre"
+            :idSubClienteOperadorDefault="contenedorSeleccionado?._datosEdicion?.IdSubClienteOperador || null"
+            @close="modalEdicionVisible = false"
+            @actualizar="actualizarContenedor"
+        />
+
+        <!-- MODAL DE EDICIÓN PRODUCTO ÚNICO (REJILLAS) -->
+        <CreateModalContenedorProductoUnico
+            v-if="esProductoUnicoEdicion"
+            :visible="modalEdicionProductoUnicoVisible"
+            :contenedor="contenedorSeleccionado"
+            :idIdentificador="idIdentificador"
+            :modoEdicion="true"
+            :datosEdicion="contenedorSeleccionado?._datosEdicion || null"
+            :subclientes="subclientes"
+            :nombreOperador="operadorNombre"
+            :idSubClienteOperadorDefault="contenedorSeleccionado?._datosEdicion?.IdSubClienteOperador || null"
+            :tipoPrecio="tipoPrecioLocal"
+            @close="modalEdicionProductoUnicoVisible = false"
+            @actualizar="actualizarContenedor"
         />
 
         <!-- MODAL DE PAGO QR -->
