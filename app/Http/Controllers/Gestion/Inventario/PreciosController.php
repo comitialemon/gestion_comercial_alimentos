@@ -335,14 +335,13 @@ class PreciosController extends Controller
             ], 422);
         }
     }
-    //
+    //REPORTE VIGENCIA
     public function reportePdf(Request $request)
     {
         $request->validate(['fecha' => 'required|date']);
         $clienteId = (int) session('cliente_id');
-        $fechaStr = $request->fecha;
+        $fechaStr = \Carbon\Carbon::parse($request->fecha)->format('Y-m-d');
 
-        // 🔥 BUSCAR SOLO POR FECHA DE VIGENCIA
         $solicitudes = \App\Models\Gestion\Inventario\PrecioSolicitud::where('IdCliente', $clienteId)
             ->whereRaw("FechaVigencia = ?", [$fechaStr])
             ->with(['producto', 'detalles', 'detalles.sucursalAfectada', 'detalles.comisionistaAfectado'])
@@ -385,14 +384,14 @@ class PreciosController extends Controller
         $pdf->SetTextColor(0, 0, 0);
         $pdf->SetFont('helvetica', 'B', 10);
         $pdf->Cell(0, 5, 'De: Comercial', 0, 1);
-        $pdf->Cell(0, 5, 'Para: Comité', 0, 1);
+        $pdf->Cell(0, 5, 'Para: Comiti', 0, 1);
         $pdf->Ln(2);
         $pdf->MultiCell(0, 5, 'REF.: SOLICITUD DE ACTUALIZACIÓN DE PRECIOS Y COMBOS EN AGENCIAS', 0, 'L');
         $pdf->SetFont('helvetica', '', 9);
         $pdf->MultiCell(0, 5, 'Por medio de la presente, se detallan los precios que entrarán en vigencia a partir del ' . date('d/m/Y', strtotime($fechaStr)) . ':', 0, 'L');
         $pdf->Ln(8);
 
-        // Tablas
+        // ... resto igual (tablas, totales, estados, firmas)
         $colWidth = 88;
         $xStart = 15;
         $yStart = $pdf->GetY();
@@ -404,23 +403,15 @@ class PreciosController extends Controller
             $lineaBase = $s->detalles->where('TipoPrecio', 'BASE')->first();
             if ($lineaBase) $nuevoPrecio = $lineaBase->PrecioNuevo;
 
-            // 🔥 1. DEFINIR ESTADO DE APROBACIÓN
             $textoAprobacion = 'SIN APROBACIÓN';
-            $colorAprobacion = [255, 165, 0]; // Naranja
-            if ($s->Estado === 'aprobada') {
-                $textoAprobacion = 'APROBADO';
-                $colorAprobacion = [0, 128, 0]; // Verde
-            } elseif ($s->Estado === 'rechazada') {
-                $textoAprobacion = 'RECHAZADO';
-                $colorAprobacion = [255, 0, 0]; // Rojo
-            }
+            $colorAprobacion = [255, 165, 0];
+            if ($s->Estado === 'aprobada') { $textoAprobacion = 'APROBADO'; $colorAprobacion = [0, 128, 0]; }
+            elseif ($s->Estado === 'rechazada') { $textoAprobacion = 'RECHAZADO'; $colorAprobacion = [255, 0, 0]; }
 
-            // 🔥 2. DEFINIR ESTADO DE VIGENCIA (APLICADO O PROGRAMADO)
             $textoVigencia = 'PROGRAMADO';
-            $colorVigencia = [0, 0, 255]; // Azul
+            $colorVigencia = [0, 0, 255];
             if (\Carbon\Carbon::parse($s->FechaVigencia)->lte(\Carbon\Carbon::today())) {
-                $textoVigencia = 'APLICADO';
-                $colorVigencia = [0, 128, 0]; // Verde
+                $textoVigencia = 'APLICADO'; $colorVigencia = [0, 128, 0];
             }
 
             $composicion = DB::connection('mysql_gestion_comercial_alimentos')
@@ -430,28 +421,23 @@ class PreciosController extends Controller
                 ->get(['p.Descripcion as nombre', 'd.Porcion as cantidad']);
 
             if ($contador > 0 && $contador % 2 == 0) {
-                $pdf->SetY($maxY + 8);
-                $yStart = $pdf->GetY();
-                if ($yStart > 240) {
-                    $pdf->AddPage();
-                    $yStart = $pdf->GetY();
-                }
+                $pdf->SetY($maxY + 8); $yStart = $pdf->GetY();
+                if ($yStart > 240) { $pdf->AddPage(); $yStart = $pdf->GetY(); }
             }
 
             $x = ($contador % 2 == 0) ? $xStart : $xStart + $colWidth + 4;
             $pdf->SetXY($x, $yStart);
 
-            // Título de la cabecera
             $detallePrincipal = $s->detalles->first();
             $tipoPrecio = $detallePrincipal ? $detallePrincipal->TipoPrecio : 'BASE';
             $textoCabecera = 'Precio General';
-            $colorCabecera = [237, 125, 49]; // Naranja
+            $colorCabecera = [237, 125, 49];
 
             if ($tipoPrecio === 'SUCURSAL') {
-                $colorCabecera = [142, 169, 219]; // Celeste
+                $colorCabecera = [142, 169, 219];
                 $textoCabecera = 'Sucursal: ' . ($detallePrincipal->sucursalAfectada->Nombre ?? 'N/A');
             } elseif ($tipoPrecio === 'MAYORISTA') {
-                $colorCabecera = [142, 169, 219]; // Celeste
+                $colorCabecera = [142, 169, 219];
                 $sucursalNombre = $detallePrincipal->sucursalAfectada->Nombre ?? 'N/A';
                 $comisionistaNombre = $detallePrincipal->comisionistaAfectado->Nombre ?? 'N/A';
                 $textoCabecera = $sucursalNombre . ' - ' . $comisionistaNombre;
@@ -485,11 +471,10 @@ class PreciosController extends Controller
             $pdf->Cell(60, 4, 'COMPOSICIÓN', 1, 0, 'C', true);
             $pdf->Cell(20, 4, 'CANTIDAD', 1, 1, 'C', true);
 
-            // 5. Filas de composición
+            // 5. Filas
             $pdf->SetX($x);
             $pdf->SetTextColor(0, 0, 0);
             $pdf->SetFont('helvetica', '', 7);
-            
             if ($composicion->isEmpty()) {
                 $pdf->Cell(8, 5, '1', 'LBR', 0, 'C');
                 $pdf->Cell(60, 5, mb_strtoupper($s->producto->Detalle ?? 'PRODUCTO', 'UTF-8'), 'BR', 0, 'L');
@@ -509,25 +494,26 @@ class PreciosController extends Controller
             $pdf->Cell(68, 4, 'TOTAL', 'LBR', 0, 'R');
             $pdf->Cell(20, 4, 'Bs ' . number_format($nuevoPrecio, 2, ',', '.'), 'BR', 1, 'C');
 
-            // 🔥 7. Fila de Fechas (Más pequeña para que quepa bien)
+            // 🔥 7. Fila de Fechas (AMBAS)
             $pdf->SetX($x);
             $pdf->SetFont('helvetica', 'I', 5);
             $pdf->SetTextColor(80, 80, 80);
             $pdf->Cell($colWidth, 3.5, 'Solicitado el: ' . date('d/m/Y', strtotime($s->FechaSolicitud)), 'LR', 1, 'L');
-            
-            // 🔥 8. Fila de Estados Separados (Ajuste de anchos para evitar sobreescritura)
+
             $pdf->SetX($x);
-            
-            // Mitad Izquierda: Aprobación
+            $pdf->SetFont('helvetica', 'I', 5);
+            $pdf->SetTextColor(80, 80, 80);
+            $pdf->Cell($colWidth, 3.5, 'Vigencia: ' . date('d/m/Y', strtotime($s->FechaVigencia)), 'LR', 1, 'L');
+
+            // 🔥 8. Fila de Estados
+            $pdf->SetX($x);
             $pdf->SetFont('helvetica', 'B', 5);
             $pdf->SetTextColor($colorAprobacion[0], $colorAprobacion[1], $colorAprobacion[2]);
-            $pdf->Cell(44, 3.5, 'APROBACIÓN: ' . $textoAprobacion, 'L', 0, 'L'); 
+            $pdf->Cell(44, 3.5, 'APROBACIÓN: ' . $textoAprobacion, 'L', 0, 'L');
 
-            // Mitad Derecha: Vigencia
             $pdf->SetTextColor($colorVigencia[0], $colorVigencia[1], $colorVigencia[2]);
-            $pdf->Cell(44, 3.5, 'VIGENCIA: ' . $textoVigencia, 'R', 1, 'R'); 
-            
-            $pdf->SetTextColor(0, 0, 0); // Resetear color
+            $pdf->Cell(44, 3.5, 'VIGENCIA: ' . $textoVigencia, 'R', 1, 'R');
+            $pdf->SetTextColor(0, 0, 0);
 
             if ($pdf->GetY() > $maxY) $maxY = $pdf->GetY();
             $contador++;
@@ -536,19 +522,218 @@ class PreciosController extends Controller
         // Firmas
         $pdf->SetY($maxY + 15);
         if ($pdf->GetY() > 250) { $pdf->AddPage(); $pdf->SetY(50); }
-
         $pdf->SetFont('helvetica', '', 8);
         $pdf->SetX(20);
         $pdf->Cell(70, 5, '_____________________________', 0, 0, 'C');
         $pdf->Cell(10, 5, '', 0, 0);
         $pdf->Cell(70, 5, '_____________________________', 0, 1, 'C');
-        
         $pdf->SetX(20);
         $pdf->Cell(70, 5, 'GERENTE DE VENTA', 0, 0, 'C');
         $pdf->Cell(10, 5, '', 0, 0);
         $pdf->Cell(70, 5, 'JEFE DE OPERACIONES', 0, 1, 'C');
 
         $pdf->Output('Reporte_Precios_' . $fechaStr . '.pdf', 'I');
+        exit;
+    }
+    //REPORTE FECHA SOLICITUD
+    public function reportePdfPorSolicitud(Request $request)
+    {
+        $request->validate(['fecha' => 'required|date']);
+        $clienteId = (int) session('cliente_id');
+        $fechaStr = \Carbon\Carbon::parse($request->fecha)->format('Y-m-d');
+
+        // 🔥 BUSCAR SOLO POR FECHA DE SOLICITUD
+        $solicitudes = \App\Models\Gestion\Inventario\PrecioSolicitud::where('IdCliente', $clienteId)
+            ->whereRaw("DATE(FechaSolicitud) = ?", [$fechaStr])
+            ->with(['producto', 'detalles', 'detalles.sucursalAfectada', 'detalles.comisionistaAfectado'])
+            ->orderBy('FechaSolicitud')
+            ->get();
+
+        if ($solicitudes->isEmpty()) {
+            $solicitudes = \App\Models\Gestion\Inventario\PrecioSolicitud::whereRaw("DATE(FechaSolicitud) = ?", [$fechaStr])
+                ->with(['producto', 'detalles', 'detalles.sucursalAfectada', 'detalles.comisionistaAfectado'])
+                ->orderBy('FechaSolicitud')
+                ->get();
+        }
+
+        if ($solicitudes->isEmpty()) {
+            $pdf = new \TCPDF('P', 'mm', 'A4', true, 'UTF-8', false);
+            $pdf->SetPrintHeader(false);
+            $pdf->SetPrintFooter(false);
+            $pdf->SetMargins(15, 15, 15);
+            $pdf->AddPage();
+            $pdf->SetFont('helvetica', 'B', 12);
+            $pdf->Cell(0, 10, 'No se encontraron solicitudes para la fecha: ' . date('d/m/Y', strtotime($fechaStr)), 0, 1, 'C');
+            $pdf->Output('Reporte_Vacio.pdf', 'I');
+            exit;
+        }
+
+        $pdf = new \TCPDF('P', 'mm', 'A4', true, 'UTF-8', false);
+        $pdf->SetPrintHeader(false);
+        $pdf->SetPrintFooter(false);
+        $pdf->SetMargins(15, 15, 15);
+        $pdf->SetAutoPageBreak(TRUE, 15);
+        $pdf->AddPage();
+        
+        // Encabezado
+        $pdf->SetFont('helvetica', 'B', 12);
+        $pdf->SetTextColor(100, 100, 100);
+        $pdf->Cell(0, 5, 'EMPRESA DE ALIMENTOS', 0, 1, 'R');
+        $pdf->Ln(8);
+
+        // Carta
+        $pdf->SetTextColor(0, 0, 0);
+        $pdf->SetFont('helvetica', 'B', 10);
+        $pdf->Cell(0, 5, 'De: Comercial', 0, 1);
+        $pdf->Cell(0, 5, 'Para: Comiti', 0, 1);
+        $pdf->Ln(2);
+        $pdf->MultiCell(0, 5, 'REF.: SOLICITUD DE ACTUALIZACIÓN DE PRECIOS Y COMBOS EN AGENCIAS', 0, 'L');
+        $pdf->SetFont('helvetica', '', 9);
+        $pdf->MultiCell(0, 5, 'Por medio de la presente, se detallan los cambios solicitados el día ' . date('d/m/Y', strtotime($fechaStr)) . ':', 0, 'L');
+        $pdf->Ln(8);
+
+        // Tablas
+        $colWidth = 88;
+        $xStart = 15;
+        $yStart = $pdf->GetY();
+        $maxY = $yStart;
+        $contador = 0;
+
+        foreach ($solicitudes as $s) {
+            $nuevoPrecio = $s->producto ? $s->producto->PrecioVenta : 0;
+            $lineaBase = $s->detalles->where('TipoPrecio', 'BASE')->first();
+            if ($lineaBase) $nuevoPrecio = $lineaBase->PrecioNuevo;
+
+            $textoAprobacion = 'SIN APROBACIÓN';
+            $colorAprobacion = [255, 165, 0];
+            if ($s->Estado === 'aprobada') { $textoAprobacion = 'APROBADO'; $colorAprobacion = [0, 128, 0]; }
+            elseif ($s->Estado === 'rechazada') { $textoAprobacion = 'RECHAZADO'; $colorAprobacion = [255, 0, 0]; }
+
+            $textoVigencia = 'PROGRAMADO';
+            $colorVigencia = [0, 0, 255];
+            if (\Carbon\Carbon::parse($s->FechaVigencia)->lte(\Carbon\Carbon::today())) {
+                $textoVigencia = 'APLICADO'; $colorVigencia = [0, 128, 0];
+            }
+
+            $composicion = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('inventario_relacion_ventainventario_detalle as d')
+                ->join('inventario_productodetalle as p', 'd.IdProducto', '=', 'p.IdProducto')
+                ->where('d.IdDetalleProducto', $s->IdProductoVenta)
+                ->get(['p.Descripcion as nombre', 'd.Porcion as cantidad']);
+
+            if ($contador > 0 && $contador % 2 == 0) {
+                $pdf->SetY($maxY + 8); $yStart = $pdf->GetY();
+                if ($yStart > 240) { $pdf->AddPage(); $yStart = $pdf->GetY(); }
+            }
+
+            $x = ($contador % 2 == 0) ? $xStart : $xStart + $colWidth + 4;
+            $pdf->SetXY($x, $yStart);
+
+            $detallePrincipal = $s->detalles->first();
+            $tipoPrecio = $detallePrincipal ? $detallePrincipal->TipoPrecio : 'BASE';
+            $textoCabecera = 'Precio General';
+            $colorCabecera = [237, 125, 49];
+
+            if ($tipoPrecio === 'SUCURSAL') {
+                $colorCabecera = [142, 169, 219];
+                $textoCabecera = 'Sucursal: ' . ($detallePrincipal->sucursalAfectada->Nombre ?? 'N/A');
+            } elseif ($tipoPrecio === 'MAYORISTA') {
+                $colorCabecera = [142, 169, 219];
+                $sucursalNombre = $detallePrincipal->sucursalAfectada->Nombre ?? 'N/A';
+                $comisionistaNombre = $detallePrincipal->comisionistaAfectado->Nombre ?? 'N/A';
+                $textoCabecera = $sucursalNombre . ' - ' . $comisionistaNombre;
+            }
+
+            // 1. Cabecera
+            $pdf->SetFillColor($colorCabecera[0], $colorCabecera[1], $colorCabecera[2]);
+            $pdf->SetTextColor(255, 255, 255);
+            $pdf->SetFont('helvetica', 'B', 7);
+            $pdf->Cell($colWidth, 4, mb_strtoupper($textoCabecera, 'UTF-8'), 0, 1, 'C', true);
+
+            // 2. Franja oscura
+            $pdf->SetX($x);
+            $pdf->SetFillColor(38, 38, 38);
+            $pdf->SetFont('helvetica', 'B', 7);
+            $pdf->Cell($colWidth, 6, mb_strtoupper($s->producto->Detalle ?? 'PRODUCTO', 'UTF-8'), 0, 1, 'C', true);
+
+            // 3. Título de tabla
+            $pdf->SetX($x);
+            $pdf->SetTextColor(0, 0, 0);
+            $pdf->SetFillColor(255, 255, 255);
+            $pdf->SetFont('helvetica', 'B', 8);
+            $pdf->Cell($colWidth, 5, mb_strtoupper($s->producto->Detalle ?? 'COMBO', 'UTF-8'), 'LR', 1, 'C');
+
+            // 4. Cabecera Columnas
+            $pdf->SetX($x);
+            $pdf->SetFillColor(153, 51, 51);
+            $pdf->SetTextColor(255, 255, 255);
+            $pdf->SetFont('helvetica', 'B', 6);
+            $pdf->Cell(8, 4, 'N°', 1, 0, 'C', true);
+            $pdf->Cell(60, 4, 'COMPOSICIÓN', 1, 0, 'C', true);
+            $pdf->Cell(20, 4, 'CANTIDAD', 1, 1, 'C', true);
+
+            // 5. Filas
+            $pdf->SetX($x);
+            $pdf->SetTextColor(0, 0, 0);
+            $pdf->SetFont('helvetica', '', 7);
+            if ($composicion->isEmpty()) {
+                $pdf->Cell(8, 5, '1', 'LBR', 0, 'C');
+                $pdf->Cell(60, 5, mb_strtoupper($s->producto->Detalle ?? 'PRODUCTO', 'UTF-8'), 'BR', 0, 'L');
+                $pdf->Cell(20, 5, '1', 'BR', 1, 'C');
+            } else {
+                foreach ($composicion as $index => $comp) {
+                    $pdf->SetX($x);
+                    $pdf->Cell(8, 4, $index + 1, 'LR', 0, 'C');
+                    $pdf->Cell(60, 4, mb_strtoupper($comp->nombre, 'UTF-8'), 'R', 0, 'L');
+                    $pdf->Cell(20, 4, $comp->cantidad, 'R', 1, 'C');
+                }
+            }
+
+            // 6. Total
+            $pdf->SetX($x);
+            $pdf->SetFont('helvetica', 'B', 7);
+            $pdf->Cell(68, 4, 'TOTAL', 'LBR', 0, 'R');
+            $pdf->Cell(20, 4, 'Bs ' . number_format($nuevoPrecio, 2, ',', '.'), 'BR', 1, 'C');
+
+            // 🔥 7. Fila de Fechas (AMBAS)
+            $pdf->SetX($x);
+            $pdf->SetFont('helvetica', 'I', 5);
+            $pdf->SetTextColor(80, 80, 80);
+            $pdf->Cell($colWidth, 3.5, 'Solicitado el: ' . date('d/m/Y', strtotime($s->FechaSolicitud)), 'LR', 1, 'L');
+
+            $pdf->SetX($x);
+            $pdf->SetFont('helvetica', 'I', 5);
+            $pdf->SetTextColor(80, 80, 80);
+            $pdf->Cell($colWidth, 3.5, 'Vigencia: ' . date('d/m/Y', strtotime($s->FechaVigencia)), 'LR', 1, 'L');
+
+            // 🔥 8. Fila de Estados
+            $pdf->SetX($x);
+            $pdf->SetFont('helvetica', 'B', 5);
+            $pdf->SetTextColor($colorAprobacion[0], $colorAprobacion[1], $colorAprobacion[2]);
+            $pdf->Cell(44, 3.5, 'APROBACIÓN: ' . $textoAprobacion, 'L', 0, 'L');
+
+            $pdf->SetTextColor($colorVigencia[0], $colorVigencia[1], $colorVigencia[2]);
+            $pdf->Cell(44, 3.5, 'VIGENCIA: ' . $textoVigencia, 'R', 1, 'R');
+            $pdf->SetTextColor(0, 0, 0);
+
+            if ($pdf->GetY() > $maxY) $maxY = $pdf->GetY();
+            $contador++;
+        }
+
+        // Firmas
+        $pdf->SetY($maxY + 15);
+        if ($pdf->GetY() > 250) { $pdf->AddPage(); $pdf->SetY(50); }
+        $pdf->SetFont('helvetica', '', 8);
+        $pdf->SetX(20);
+        $pdf->Cell(70, 5, '_____________________________', 0, 0, 'C');
+        $pdf->Cell(10, 5, '', 0, 0);
+        $pdf->Cell(70, 5, '_____________________________', 0, 1, 'C');
+        $pdf->SetX(20);
+        $pdf->Cell(70, 5, 'GERENTE DE VENTA', 0, 0, 'C');
+        $pdf->Cell(10, 5, '', 0, 0);
+        $pdf->Cell(70, 5, 'JEFE DE OPERACIONES', 0, 1, 'C');
+
+        $pdf->Output('Reporte_Precios_Solicitud_' . $fechaStr . '.pdf', 'I');
         exit;
     }
     public function misSolicitudes(Request $request)
