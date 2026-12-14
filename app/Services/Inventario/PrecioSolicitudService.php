@@ -8,9 +8,13 @@ use App\Models\Gestion\Inventario\PrecioSolicitudDetalle;
 use App\Models\Gestion\Inventario\PrecioSolicitudVoto;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Carbon\Carbon;
 
 class PrecioSolicitudService
 {
+    /**
+     * Crea una solicitud de cambio de precio.
+     */
     public function crearSolicitud(
         int $clienteId,
         int $sucursalId,
@@ -18,13 +22,13 @@ class PrecioSolicitudService
         int $operadorId,
         array $cambios,
         ?string $motivo = null,
-        ?string $observacion = null
+        ?string $observacion = null,
+        ?string $fechaVigencia = null // 🔥 NUEVO PARÁMETRO
     ): PrecioSolicitud {
         if (empty($cambios)) {
             throw new \InvalidArgumentException('Debe incluir al menos un cambio de precio.');
         }
 
-        // 🔥 TRAER APROBADORES DIRECTO DE LA TABLA
         $todosAprobadores = DB::connection('mysql_gestion_comercial_alimentos')
             ->table('producto_aprobacion_config')
             ->where('IdCliente', $clienteId)
@@ -35,13 +39,12 @@ class PrecioSolicitudService
             throw new \RuntimeException('No hay aprobadores configurados para este cliente.');
         }
 
-        // Excluir al solicitante SOLO SI hay otros aprobadores
         $otrosAprobadores = $todosAprobadores->filter(fn($a) => (int) $a->IdOperador !== $operadorId);
         $aprobadores = $otrosAprobadores->isNotEmpty() ? $otrosAprobadores : $todosAprobadores;
 
         return DB::connection('mysql_gestion_comercial_alimentos')->transaction(function () use (
             $clienteId, $sucursalId, $idProductoVenta, $operadorId, $cambios,
-            $motivo, $observacion, $aprobadores
+            $motivo, $observacion, $aprobadores, $fechaVigencia
         ) {
             $solicitud = PrecioSolicitud::create([
                 'IdCliente' => $clienteId,
@@ -51,6 +54,7 @@ class PrecioSolicitudService
                 'Estado' => PrecioSolicitud::ESTADO_PENDIENTE,
                 'Motivo' => $motivo,
                 'Observacion' => $observacion,
+                'FechaVigencia' => $fechaVigencia ?? now()->toDateString(), // 🔥 Guardamos la fecha elegida
                 'FechaSolicitud' => now(),
             ]);
 
@@ -66,7 +70,6 @@ class PrecioSolicitudService
                 ]);
             }
 
-            // 🔥 CREAR LOS VOTOS PENDIENTES SIEMPRE (INCLUSO SI ES EL MISMO)
             foreach ($aprobadores as $a) {
                 DB::connection('mysql_gestion_comercial_alimentos')
                     ->table('inventario_precio_solicitud_voto')
@@ -79,17 +82,13 @@ class PrecioSolicitudService
                     ]);
             }
 
-            Log::info('📝 Solicitud de precio creada y pendiente de aprobación', [
-                'IdSolicitud' => $solicitud->IdSolicitud,
-                'Producto' => $idProductoVenta,
-                'Aprobadores' => $aprobadores->count(),
-            ]);
-
             return $solicitud->fresh('detalles', 'votos');
         });
     }
 
-
+    /**
+     * Registra un voto (aprobar o rechazar).
+     */
     public function votar(int $idVoto, int $operadorId, string $estado, ?string $comentario = null): PrecioSolicitud
     {
         $voto = PrecioSolicitudVoto::where('IdVoto', $idVoto)
@@ -107,13 +106,14 @@ class PrecioSolicitudService
                 'FechaVoto' => now(),
             ]);
 
-            $solicitud = PrecioSolicitud::with('votos', 'detalles')
-                ->findOrFail($voto->IdSolicitud);
-
+            $solicitud = PrecioSolicitud::with('votos', 'detalles')->findOrFail($voto->IdSolicitud);
             return $this->recalcularEstadoSolicitud($solicitud, $operadorId);
         });
     }
 
+    /**
+     * Cancela una solicitud pendiente.
+     */
     public function cancelar(int $idSolicitud, int $operadorId): PrecioSolicitud
     {
         $solicitud = PrecioSolicitud::findOrFail($idSolicitud);
@@ -143,13 +143,26 @@ class PrecioSolicitudService
         return $solicitud;
     }
 
-    private function aplicarCambios(PrecioSolicitud $solicitud, int $operadorAprueba): void
+    /**
+     * Aplica los precios a las tablas reales (usado cuando se cumple la fecha o por el cron).
+     */
+    public function aplicarCambios(PrecioSolicitud $solicitud, int $operadorAprueba): void
     {
-        foreach ($solicitud->detalles as $detalle) {
-            $this->aplicarLinea($solicitud, $detalle, $operadorAprueba);
-        }
+        DB::connection('mysql_gestion_comercial_alimentos')->transaction(function () use ($solicitud, $operadorAprueba) {
+            foreach ($solicitud->detalles as $detalle) {
+                $this->aplicarLinea($solicitud, $detalle, $operadorAprueba);
+            }
+            
+            $solicitud->update([
+                'IdOperadorActualiza' => $operadorAprueba,
+                'FechaActualiza' => now(),
+            ]);
+        });
     }
 
+    /**
+     * Aplica una línea específica (Base, Sucursal, Mayorista).
+     */
     private function aplicarLinea(PrecioSolicitud $solicitud, PrecioSolicitudDetalle $detalle, int $operadorAprueba): void
     {
         $idProducto = $solicitud->IdProductoVenta;
@@ -166,27 +179,19 @@ class PrecioSolicitudService
             case PrecioSolicitudDetalle::TIPO_SUCURSAL:
                 $idSuc = (int) $detalle->IdSucursalAfectada;
                 $existe = $conn->table('inventario_relacion_ventainventario_preciosucursal')
-                    ->where('IdProducto', $idProducto)
-                    ->where('IdSucursal', $idSuc)
-                    ->exists();
+                    ->where('IdProducto', $idProducto)->where('IdSucursal', $idSuc)->exists();
 
                 if ($existe) {
                     $conn->table('inventario_relacion_ventainventario_preciosucursal')
-                        ->where('IdProducto', $idProducto)
-                        ->where('IdSucursal', $idSuc)
+                        ->where('IdProducto', $idProducto)->where('IdSucursal', $idSuc)
                         ->update(['Precio' => $nuevo]);
                 } else {
                     $conn->table('inventario_relacion_ventainventario_preciosucursal')
                         ->insert([
-                            'IdProducto' => $idProducto,
-                            'IdSucursal' => $idSuc,
-                            'Precio' => $nuevo,
-                            'PrecioDiferenciadoA' => 'Sucursal',
-                            'IdCliente' => $solicitud->IdCliente,
-                            'IdOperadorInserta' => $operadorAprueba,
-                            'FechaInserta' => now(),
-                            'IdOperadorActualiza' => $operadorAprueba,
-                            'FechaActualiza' => now(),
+                            'IdProducto' => $idProducto, 'IdSucursal' => $idSuc, 'Precio' => $nuevo,
+                            'PrecioDiferenciadoA' => 'Sucursal', 'IdCliente' => $solicitud->IdCliente,
+                            'IdOperadorInserta' => $operadorAprueba, 'FechaInserta' => now(),
+                            'IdOperadorActualiza' => $operadorAprueba, 'FechaActualiza' => now(),
                         ]);
                 }
                 break;
@@ -195,34 +200,25 @@ class PrecioSolicitudService
                 $idSuc = (int) $detalle->IdSucursalAfectada;
                 $idIdent = (int) $detalle->IdIdentificadorAfectado;
                 $existe = $conn->table('inventario_relacion_ventainventario_preciomayorista')
-                    ->where('IdProducto', $idProducto)
-                    ->where('IdSucursal', $idSuc)
-                    ->where('IdIdentificador', $idIdent)
-                    ->exists();
+                    ->where('IdProducto', $idProducto)->where('IdSucursal', $idSuc)->where('IdIdentificador', $idIdent)->exists();
 
                 if ($existe) {
                     $conn->table('inventario_relacion_ventainventario_preciomayorista')
-                        ->where('IdProducto', $idProducto)
-                        ->where('IdSucursal', $idSuc)
-                        ->where('IdIdentificador', $idIdent)
+                        ->where('IdProducto', $idProducto)->where('IdSucursal', $idSuc)->where('IdIdentificador', $idIdent)
                         ->update(['Precio' => $nuevo]);
                 } else {
                     $conn->table('inventario_relacion_ventainventario_preciomayorista')
                         ->insert([
-                            'IdProducto' => $idProducto,
-                            'IdSucursal' => $idSuc,
-                            'IdIdentificador' => $idIdent,
-                            'Precio' => $nuevo,
-                            'IdCliente' => $solicitud->IdCliente,
-                            'IdOperadorInserta' => $operadorAprueba,
-                            'FechaInserta' => now(),
-                            'IdOperadorActualiza' => $operadorAprueba,
-                            'FechaActualiza' => now(),
+                            'IdProducto' => $idProducto, 'IdSucursal' => $idSuc, 'IdIdentificador' => $idIdent,
+                            'Precio' => $nuevo, 'IdCliente' => $solicitud->IdCliente,
+                            'IdOperadorInserta' => $operadorAprueba, 'FechaInserta' => now(),
+                            'IdOperadorActualiza' => $operadorAprueba, 'FechaActualiza' => now(),
                         ]);
                 }
                 break;
         }
 
+        // Guardar en Bitácora (historial)
         PrecioBitacora::create([
             'IdCliente' => $solicitud->IdCliente,
             'IdSucursal' => $solicitud->IdSucursal,
@@ -236,10 +232,14 @@ class PrecioSolicitudService
             'IdSolicitud' => $solicitud->IdSolicitud,
             'IdOperadorSolicita' => $solicitud->IdOperadorSolicita,
             'IdOperadorAprueba' => $operadorAprueba,
+            'FechaVigencia' => $solicitud->FechaVigencia, // 🔥 Guardamos la fecha de vigencia en la bitácora
             'FechaAplicado' => now(),
         ]);
     }
 
+    /**
+     * Verifica el estado de la solicitud y aplica si corresponde.
+     */
     private function recalcularEstadoSolicitud(PrecioSolicitud $solicitud, int $operadorAprueba): PrecioSolicitud
     {
         $votos = $solicitud->votos;
@@ -262,14 +262,32 @@ class PrecioSolicitudService
                 'IdOperadorActualiza' => $operadorAprueba,
                 'FechaActualiza' => now(),
             ]);
-            $this->aplicarCambios($solicitud->fresh('detalles'), $operadorAprueba);
-            Log::info('✅ Solicitud de precio APROBADA y aplicada', ['IdSolicitud' => $solicitud->IdSolicitud]);
+
+            // 🔥 VALIDACIÓN DE FECHA: ¿Es hoy, pasado o futuro?
+            $hoy = Carbon::today();
+            $fechaVigencia = Carbon::parse($solicitud->FechaVigencia);
+
+            if ($fechaVigencia->lte($hoy)) {
+                // Si la fecha de vigencia es hoy o en el pasado, se aplica DE INMEDIATO
+                $this->aplicarCambios($solicitud->fresh('detalles'), $operadorAprueba);
+                Log::info('✅ Solicitud APROBADA y aplicada en línea', ['IdSolicitud' => $solicitud->IdSolicitud]);
+            } else {
+                // Si la fecha es futura, solo se aprueba y queda esperando al cron
+                Log::info('⏳ Solicitud APROBADA, esperando fecha de vigencia', [
+                    'IdSolicitud' => $solicitud->IdSolicitud,
+                    'Vigencia' => $solicitud->FechaVigencia
+                ]);
+            }
+
             return $solicitud->fresh('votos', 'detalles');
         }
 
         return $solicitud->fresh('votos', 'detalles');
     }
 
+    /**
+     * Obtiene los precios actuales de un producto.
+     */
     public function getPreciosActuales(int $clienteId, int $idProducto): array
     {
         $conn = DB::connection('mysql_gestion_comercial_alimentos');
@@ -278,37 +296,18 @@ class PrecioSolicitudService
             ->where('IdDetalleProducto', $idProducto)
             ->first(['IdDetalleProducto', 'Codigo', 'Detalle', 'PrecioVenta']);
 
-        if (!$base) {
-            throw new \RuntimeException('Producto no encontrado.');
-        }
+        if (!$base) throw new \RuntimeException('Producto no encontrado.');
 
         $preciosSucursal = $conn->table('inventario_relacion_ventainventario_preciosucursal as ps')
             ->join('todos_cliente_sucursal as s', 'ps.IdSucursal', '=', 's.IdClienteSucursal')
-            ->where('ps.IdProducto', $idProducto)
-            ->where('ps.IdCliente', $clienteId)
-            ->get([
-                'ps.IdPrecio',
-                'ps.IdSucursal',
-                'ps.Precio',
-                's.Nombre as sucursal_nombre',
-                's.NumeroSucursal as sucursal_numero',
-            ]);
+            ->where('ps.IdProducto', $idProducto)->where('ps.IdCliente', $clienteId)
+            ->get(['ps.IdPrecio', 'ps.IdSucursal', 'ps.Precio', 's.Nombre as sucursal_nombre', 's.NumeroSucursal as sucursal_numero']);
 
         $preciosMayorista = $conn->table('inventario_relacion_ventainventario_preciomayorista as pm')
             ->join('todos_cliente_sucursal as s', 'pm.IdSucursal', '=', 's.IdClienteSucursal')
             ->join('todos_identificador as i', 'pm.IdIdentificador', '=', 'i.IdIdentificador')
-            ->where('pm.IdProducto', $idProducto)
-            ->where('pm.IdCliente', $clienteId)
-            ->get([
-                'pm.IdPrecioMayorista',
-                'pm.IdSucursal',
-                'pm.IdIdentificador',
-                'pm.Precio',
-                's.Nombre as sucursal_nombre',
-                's.NumeroSucursal as sucursal_numero',
-                'i.CI_NIT as comisionista_ci',
-                'i.Nombre as comisionista_nombre',
-            ]);
+            ->where('pm.IdProducto', $idProducto)->where('pm.IdCliente', $clienteId)
+            ->get(['pm.IdPrecioMayorista', 'pm.IdSucursal', 'pm.IdIdentificador', 'pm.Precio', 's.Nombre as sucursal_nombre', 's.NumeroSucursal as sucursal_numero', 'i.CI_NIT as comisionista_ci', 'i.Nombre as comisionista_nombre']);
 
         return [
             'producto' => $base,

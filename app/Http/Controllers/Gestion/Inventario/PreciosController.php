@@ -38,11 +38,21 @@ class PreciosController extends Controller
             $s = $request->search;
             $query->where(function ($q) use ($s) {
                 $q->where('p.Codigo', 'like', "%{$s}%")
-                  ->orWhere('p.Detalle', 'like', "%{$s}%");
+                ->orWhere('p.Detalle', 'like', "%{$s}%");
             });
         }
 
         $productos = $query->orderBy('p.Detalle')->paginate(20)->withQueryString();
+
+        // 🔥 VERIFICAR CUÁLES TIENEN SOLICITUDES PENDIENTES O FUTURAS
+        $productosConSolicitud = \App\Models\Gestion\Inventario\PrecioSolicitud::where('IdCliente', $clienteId)
+            ->whereIn('Estado', ['pendiente', 'aprobada'])
+            ->pluck('IdProductoVenta')
+            ->toArray();
+
+        foreach ($productos as $p) {
+            $p->tiene_tramite = in_array($p->IdDetalleProducto, $productosConSolicitud);
+        }
 
         return Inertia::render('Gestion/Inventario/Precios/Index', [
             'productos' => $productos,
@@ -102,10 +112,13 @@ class PreciosController extends Controller
             'cambios.*.sucursal' => 'nullable|integer',
             'cambios.*.identificador' => 'nullable|integer',
             'cambios.*.anterior' => 'required|numeric|min:0',
-            'cambios.*.nuevo' => 'required|numeric|min:0',
+            'cambios.*.nuevo' => 'required|numeric|gt:0', // 🔥 gt:0 significa "mayor a 0" (no acepta 0 ni negativos)
             'cambios.*.accion' => 'required|in:ACTUALIZAR,CREAR',
             'motivo' => 'nullable|string|max:500',
             'observacion' => 'nullable|string|max:500',
+            'fecha_vigencia' => 'required|date',
+        ], [
+            'cambios.*.nuevo.gt' => 'Los precios deben ser mayores a 0.',
         ]);
 
         try {
@@ -116,7 +129,8 @@ class PreciosController extends Controller
                 (int) session('operador_id'),
                 $request->cambios,
                 $request->motivo,
-                $request->observacion
+                $request->observacion,
+                $request->fecha_vigencia // 👈 Pasar la fecha
             );
 
             return response()->json([
@@ -125,10 +139,7 @@ class PreciosController extends Controller
                 'id_solicitud' => $solicitud->IdSolicitud,
             ]);
         } catch (\Exception $e) {
-            return response()->json([
-                'success' => false,
-                'message' => $e->getMessage(),
-            ], 422);
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
         }
     }
 
@@ -145,24 +156,63 @@ class PreciosController extends Controller
             ->where('IdDetalleProducto', $idProducto)
             ->first(['IdDetalleProducto', 'Codigo', 'Detalle', 'PrecioVenta']);
 
-        $bitacora = PrecioBitacora::where('IdCliente', $clienteId)
+        $getNombreOperador = function($idOperador) {
+            if (!$idOperador) return 'Sistema';
+            $op = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('todos_operador as o')
+                ->join('todos_identificador as i', 'o.IdIdentificador', '=', 'i.IdIdentificador')
+                ->where('o.IdOperador', $idOperador)
+                ->first(['i.Nombre as nombre']);
+            return $op->nombre ?? 'Sistema';
+        };
+
+        // 1. HISTORIAL REAL (Bitácora - Lo que ya se aplicó)
+        $bitacora = \App\Models\Gestion\Inventario\PrecioBitacora::where('IdCliente', $clienteId)
             ->where('IdProductoVenta', $idProducto)
-            ->with(['sucursalAfectada', 'comisionistaAfectado', 'operadorSolicita', 'operadorAprueba'])
+            ->with(['sucursalAfectada', 'comisionistaAfectado'])
             ->orderByDesc('FechaAplicado')
             ->get();
 
-        // Solicitudes pendientes del producto (para saber que hay cambios en curso)
-        $pendientes = PrecioSolicitud::where('IdCliente', $clienteId)
+        $bitacora->each(function ($b) use ($getNombreOperador) {
+            $b->nombre_solicita = $getNombreOperador($b->IdOperadorSolicita);
+            $b->nombre_aprueba = $getNombreOperador($b->IdOperadorAprueba);
+        });
+
+        // 2. PRÓXIMOS CAMBIOS (Estrictamente para MAÑANA en adelante)
+        // Si es para hoy, NO debe salir aquí, ya que debe estar aplicado o se aplicará en breve.
+        $cambiosFuturos = \App\Models\Gestion\Inventario\PrecioSolicitud::where('IdCliente', $clienteId)
             ->where('IdProductoVenta', $idProducto)
-            ->where('Estado', PrecioSolicitud::ESTADO_PENDIENTE)
-            ->with('detalles')
-            ->orderByDesc('FechaSolicitud')
+            ->whereIn('Estado', [
+                \App\Models\Gestion\Inventario\PrecioSolicitud::ESTADO_PENDIENTE,
+                \App\Models\Gestion\Inventario\PrecioSolicitud::ESTADO_APROBADA
+            ])
+            ->whereDate('FechaVigencia', '>', \Carbon\Carbon::today()) // 🔥 SOLO FUTUROS ESTRICTOS
+            ->with(['detalles.sucursalAfectada', 'detalles.comisionistaAfectado'])
+            ->orderBy('FechaVigencia')
             ->get();
 
-        return Inertia::render('Gestion/Inventario/Precios/Historial', [
+        $cambiosFuturos->each(function ($s) use ($getNombreOperador) {
+            $s->nombre_solicita = $getNombreOperador($s->IdOperadorSolicita);
+            $s->nombre_aprueba = $s->Estado === 'aprobada' ? $getNombreOperador($s->IdOperadorActualiza) : null;
+        });
+
+        // 3. PENDIENTES DE HOY O DEL PASADO (Si aprobaron hoy pero no se ha aplicado)
+        // Los agregamos a la bitácora "virtualmente" para que salgan juntos.
+        $aprobadosHoy = \App\Models\Gestion\Inventario\PrecioSolicitud::where('IdCliente', $clienteId)
+            ->where('IdProductoVenta', $idProducto)
+            ->whereIn('Estado', [
+                \App\Models\Gestion\Inventario\PrecioSolicitud::ESTADO_PENDIENTE,
+                \App\Models\Gestion\Inventario\PrecioSolicitud::ESTADO_APROBADA
+            ])
+            ->whereDate('FechaVigencia', '<=', \Carbon\Carbon::today()) // HOY O PASADO
+            ->with(['detalles.sucursalAfectada', 'detalles.comisionistaAfectado'])
+            ->get();
+
+        return \Inertia\Inertia::render('Gestion/Inventario/Precios/Historial', [
             'producto' => $producto,
             'bitacora' => $bitacora,
-            'pendientes' => $pendientes,
+            'aprobadosFuturos' => $cambiosFuturos,
+            'pendientes' => $aprobadosHoy, // Los pasamos aquí para mostrarlos abajo
         ]);
     }
 
@@ -172,34 +222,63 @@ class PreciosController extends Controller
     public function pendientes()
     {
         $operadorId = (int) session('operador_id');
+        $clienteId = (int) session('cliente_id');
 
-        $solicitudes = PrecioSolicitud::whereHas('votos', function ($q) use ($operadorId) {
-                $q->where('IdOperadorAprobador', $operadorId)
-                  ->where('Estado', 'pendiente');
+        // 🔥 SOLICITUDES PENDIENTES DE APROBAR (Paginadas)
+        $solicitudes = PrecioSolicitud::where('IdCliente', $clienteId)
+            ->whereHas('votos', function ($q) use ($operadorId) {
+                $q->where('IdOperadorAprobador', $operadorId)->where('Estado', 'pendiente');
             })
             ->with([
                 'producto',
-                'detalles.sucursalAfectada',
-                'detalles.comisionistaAfectado',
+                'detalles.sucursalAfectada', // 🔥 Nombre Sucursal
+                'detalles.comisionistaAfectado', // 🔥 Nombre Comisionista
                 'votos' => function ($q) use ($operadorId) {
                     $q->where('IdOperadorAprobador', $operadorId);
-                },
+                }
             ])
             ->orderByDesc('FechaSolicitud')
-            ->get();
+            ->paginate(10, ['*'], 'page_pendientes');
 
-        // Nombre del solicitante
-        $solicitudes->each(function ($s) {
+        // Agregar nombre del solicitante
+        $solicitudes->getCollection()->transform(function ($s) {
             $op = DB::connection('mysql_gestion_comercial_alimentos')
                 ->table('todos_operador as o')
                 ->join('todos_identificador as i', 'o.IdIdentificador', '=', 'i.IdIdentificador')
                 ->where('o.IdOperador', $s->IdOperadorSolicita)
                 ->first(['i.Nombre as nombre']);
             $s->solicitante_nombre = $op->nombre ?? 'Desconocido';
+            return $s;
+        });
+
+        // 🔥 APROBADAS ESPERANDO VIGENCIA (Paginadas)
+        $aprobadasEsperando = PrecioSolicitud::where('IdCliente', $clienteId)
+            ->where('Estado', 'aprobada')
+            ->whereDate('FechaVigencia', '>', \Carbon\Carbon::today())
+            ->whereHas('votos', function ($q) use ($operadorId) {
+                $q->where('IdOperadorAprobador', $operadorId);
+            })
+            ->with([
+                'producto', 
+                'detalles.sucursalAfectada', 
+                'detalles.comisionistaAfectado'
+            ])
+            ->orderBy('FechaVigencia')
+            ->paginate(10, ['*'], 'page_aprobadas');
+
+        $aprobadasEsperando->getCollection()->transform(function ($s) {
+            $op = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('todos_operador as o')
+                ->join('todos_identificador as i', 'o.IdIdentificador', '=', 'i.IdIdentificador')
+                ->where('o.IdOperador', $s->IdOperadorSolicita)
+                ->first(['i.Nombre as nombre']);
+            $s->solicitante_nombre = $op->nombre ?? 'Desconocido';
+            return $s;
         });
 
         return Inertia::render('Gestion/Inventario/Precios/Pendientes', [
             'solicitudes' => $solicitudes,
+            'aprobadasEsperando' => $aprobadasEsperando,
         ]);
     }
 
@@ -263,16 +342,17 @@ class PreciosController extends Controller
         $clienteId = (int) session('cliente_id');
         $fechaStr = $request->fecha;
 
-        // Buscar con relaciones para que salgan los nombres reales
+        // 🔥 BUSCAR SOLO POR FECHA DE VIGENCIA
         $solicitudes = \App\Models\Gestion\Inventario\PrecioSolicitud::where('IdCliente', $clienteId)
-            ->whereRaw("DATE(FechaSolicitud) = ?", [$fechaStr])
+            ->whereRaw("FechaVigencia = ?", [$fechaStr])
             ->with(['producto', 'detalles', 'detalles.sucursalAfectada', 'detalles.comisionistaAfectado'])
+            ->orderBy('FechaVigencia')
             ->get();
 
-        // Respaldo por si la sesión está en otro cliente
         if ($solicitudes->isEmpty()) {
-            $solicitudes = \App\Models\Gestion\Inventario\PrecioSolicitud::whereRaw("DATE(FechaSolicitud) = ?", [$fechaStr])
+            $solicitudes = \App\Models\Gestion\Inventario\PrecioSolicitud::whereRaw("FechaVigencia = ?", [$fechaStr])
                 ->with(['producto', 'detalles', 'detalles.sucursalAfectada', 'detalles.comisionistaAfectado'])
+                ->orderBy('FechaVigencia')
                 ->get();
         }
 
@@ -283,7 +363,7 @@ class PreciosController extends Controller
             $pdf->SetMargins(15, 15, 15);
             $pdf->AddPage();
             $pdf->SetFont('helvetica', 'B', 12);
-            $pdf->Cell(0, 10, 'No se encontraron cambios para la fecha: ' . $fechaStr, 0, 1, 'C');
+            $pdf->Cell(0, 10, 'No se encontraron cambios con vigencia para el: ' . date('d/m/Y', strtotime($fechaStr)), 0, 1, 'C');
             $pdf->Output('Reporte_Vacio.pdf', 'I');
             exit;
         }
@@ -309,7 +389,7 @@ class PreciosController extends Controller
         $pdf->Ln(2);
         $pdf->MultiCell(0, 5, 'REF.: SOLICITUD DE ACTUALIZACIÓN DE PRECIOS Y COMBOS EN AGENCIAS', 0, 'L');
         $pdf->SetFont('helvetica', '', 9);
-        $pdf->MultiCell(0, 5, 'Por medio de la presente, se solicita la actualización de los precios de los siguientes productos en todas las agencias con fecha ' . date('d/m/Y', strtotime($fechaStr)) . ':', 0, 'L');
+        $pdf->MultiCell(0, 5, 'Por medio de la presente, se detallan los precios que entrarán en vigencia a partir del ' . date('d/m/Y', strtotime($fechaStr)) . ':', 0, 'L');
         $pdf->Ln(8);
 
         // Tablas
@@ -323,10 +403,25 @@ class PreciosController extends Controller
             $nuevoPrecio = $s->producto ? $s->producto->PrecioVenta : 0;
             $lineaBase = $s->detalles->where('TipoPrecio', 'BASE')->first();
             if ($lineaBase) $nuevoPrecio = $lineaBase->PrecioNuevo;
-            
-            $estadoStr = 'PENDIENTE';
-            if ($s->Estado === 'aprobada') $estadoStr = 'APROBADO';
-            if ($s->Estado === 'rechazada') $estadoStr = 'RECHAZADO';
+
+            // 🔥 1. DEFINIR ESTADO DE APROBACIÓN
+            $textoAprobacion = 'SIN APROBACIÓN';
+            $colorAprobacion = [255, 165, 0]; // Naranja
+            if ($s->Estado === 'aprobada') {
+                $textoAprobacion = 'APROBADO';
+                $colorAprobacion = [0, 128, 0]; // Verde
+            } elseif ($s->Estado === 'rechazada') {
+                $textoAprobacion = 'RECHAZADO';
+                $colorAprobacion = [255, 0, 0]; // Rojo
+            }
+
+            // 🔥 2. DEFINIR ESTADO DE VIGENCIA (APLICADO O PROGRAMADO)
+            $textoVigencia = 'PROGRAMADO';
+            $colorVigencia = [0, 0, 255]; // Azul
+            if (\Carbon\Carbon::parse($s->FechaVigencia)->lte(\Carbon\Carbon::today())) {
+                $textoVigencia = 'APLICADO';
+                $colorVigencia = [0, 128, 0]; // Verde
+            }
 
             $composicion = DB::connection('mysql_gestion_comercial_alimentos')
                 ->table('inventario_relacion_ventainventario_detalle as d')
@@ -346,11 +441,11 @@ class PreciosController extends Controller
             $x = ($contador % 2 == 0) ? $xStart : $xStart + $colWidth + 4;
             $pdf->SetXY($x, $yStart);
 
-            // 🔥 LÓGICA PARA EL TÍTULO DE LA CABECERA
+            // Título de la cabecera
             $detallePrincipal = $s->detalles->first();
             $tipoPrecio = $detallePrincipal ? $detallePrincipal->TipoPrecio : 'BASE';
             $textoCabecera = 'Precio General';
-            $colorCabecera = [237, 125, 49]; // Naranja (General)
+            $colorCabecera = [237, 125, 49]; // Naranja
 
             if ($tipoPrecio === 'SUCURSAL') {
                 $colorCabecera = [142, 169, 219]; // Celeste
@@ -368,7 +463,7 @@ class PreciosController extends Controller
             $pdf->SetFont('helvetica', 'B', 7);
             $pdf->Cell($colWidth, 4, mb_strtoupper($textoCabecera, 'UTF-8'), 0, 1, 'C', true);
 
-            // 2. Franja oscura (Nombre del producto)
+            // 2. Franja oscura
             $pdf->SetX($x);
             $pdf->SetFillColor(38, 38, 38);
             $pdf->SetFont('helvetica', 'B', 7);
@@ -414,10 +509,25 @@ class PreciosController extends Controller
             $pdf->Cell(68, 4, 'TOTAL', 'LBR', 0, 'R');
             $pdf->Cell(20, 4, 'Bs ' . number_format($nuevoPrecio, 2, ',', '.'), 'BR', 1, 'C');
 
-            // 7. Estado
+            // 🔥 7. Fila de Fechas (Más pequeña para que quepa bien)
             $pdf->SetX($x);
-            $pdf->SetFont('helvetica', 'I', 6);
-            $pdf->Cell($colWidth, 4, 'ESTADO: ' . $estadoStr, 0, 1, 'R');
+            $pdf->SetFont('helvetica', 'I', 5);
+            $pdf->SetTextColor(80, 80, 80);
+            $pdf->Cell($colWidth, 3.5, 'Solicitado el: ' . date('d/m/Y', strtotime($s->FechaSolicitud)), 'LR', 1, 'L');
+            
+            // 🔥 8. Fila de Estados Separados (Ajuste de anchos para evitar sobreescritura)
+            $pdf->SetX($x);
+            
+            // Mitad Izquierda: Aprobación
+            $pdf->SetFont('helvetica', 'B', 5);
+            $pdf->SetTextColor($colorAprobacion[0], $colorAprobacion[1], $colorAprobacion[2]);
+            $pdf->Cell(44, 3.5, 'APROBACIÓN: ' . $textoAprobacion, 'L', 0, 'L'); 
+
+            // Mitad Derecha: Vigencia
+            $pdf->SetTextColor($colorVigencia[0], $colorVigencia[1], $colorVigencia[2]);
+            $pdf->Cell(44, 3.5, 'VIGENCIA: ' . $textoVigencia, 'R', 1, 'R'); 
+            
+            $pdf->SetTextColor(0, 0, 0); // Resetear color
 
             if ($pdf->GetY() > $maxY) $maxY = $pdf->GetY();
             $contador++;
@@ -440,5 +550,70 @@ class PreciosController extends Controller
 
         $pdf->Output('Reporte_Precios_' . $fechaStr . '.pdf', 'I');
         exit;
+    }
+    public function misSolicitudes(Request $request)
+    {
+        $clienteId = (int) session('cliente_id');
+        $sucursalId = (int) session('cliente_sucursal_id');
+        $search = $request->search;
+
+        // Consulta base con relaciones cargadas
+        $query = \App\Models\Gestion\Inventario\PrecioSolicitud::where('IdCliente', $clienteId)
+            ->where('IdSucursal', $sucursalId)
+            ->with([
+                'producto', 
+                'detalles.sucursalAfectada', 
+                'detalles.comisionistaAfectado'
+            ]);
+
+        if ($search) {
+            $query->whereHas('producto', function($q) use ($search) {
+                $q->where('Detalle', 'like', "%{$search}%")
+                ->orWhere('Codigo', 'like', "%{$search}%");
+            });
+        }
+
+        // 1. Pestaña: Pendientes y Rechazadas
+        $pendientes = (clone $query)
+            ->whereIn('Estado', ['pendiente', 'rechazada'])
+            ->orderByDesc('FechaSolicitud')
+            ->paginate(10, ['*'], 'page_pendientes')
+            ->withQueryString();
+
+        // 2. Pestaña: Aprobadas
+        $aprobadas = (clone $query)
+            ->where('Estado', 'aprobada')
+            ->orderByDesc('FechaSolicitud')
+            ->paginate(10, ['*'], 'page_aprobadas')
+            ->withQueryString();
+
+        // Enriquecer con el nombre del solicitante
+        $operadoresIds = collect($pendientes->items())->pluck('IdOperadorSolicita')
+            ->merge(collect($aprobadas->items())->pluck('IdOperadorSolicita'))
+            ->unique()->filter()->toArray();
+
+        $nombresOperadores = [];
+        if (!empty($operadoresIds)) {
+            $ops = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('todos_operador as o')
+                ->join('todos_identificador as i', 'o.IdIdentificador', '=', 'i.IdIdentificador')
+                ->whereIn('o.IdOperador', $operadoresIds)
+                ->pluck('i.Nombre', 'o.IdOperador')->toArray();
+            $nombresOperadores = $ops;
+        }
+
+        $formatear = function($paginados) use ($nombresOperadores) {
+            $paginados->getCollection()->transform(function($s) use ($nombresOperadores) {
+                $s->solicitante_nombre = $nombresOperadores[$s->IdOperadorSolicita] ?? 'Desconocido';
+                return $s;
+            });
+            return $paginados;
+        };
+
+        return \Inertia\Inertia::render('Gestion/Inventario/Precios/MisSolicitudes', [
+            'pendientes' => $formatear($pendientes),
+            'aprobadas' => $formatear($aprobadas),
+            'filtros' => ['search' => $search],
+        ]);
     }
 }

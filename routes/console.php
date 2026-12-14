@@ -46,3 +46,16 @@ Schedule::command('billetera:reconciliar')
     ->onFailure(function () {
         \Log::error('❌ Reconciliación de billeteras falló');
     });
+
+// ============================================================
+// 🔥 APLICAR VIGENCIAS DE PRECIOS (00:01)
+// ============================================================
+Schedule::command('precios:aplicar-vigencias')
+    ->dailyAt('00:01')
+    ->timezone('America/La_Paz')
+    ->onSuccess(function () {
+        \Log::info('✅ Aplicación de vigencias de precios completada');
+    })
+    ->onFailure(function () {
+        \Log::error('❌ Aplicación de vigencias de precios falló');
+    });

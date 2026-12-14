@@ -26,6 +26,9 @@ const motivo = ref('')
 const observacion = ref('')
 const enviando = ref(false)
 
+// 🔥 FECHA DE VIGENCIA
+const fechaVigencia = ref(new Date().toISOString().split('T')[0])
+
 // Inicializar sucursal
 props.preciosSucursal.forEach(p => {
     cambiosSucursal.value[p.IdSucursal] = {
@@ -106,18 +109,17 @@ const buscarComisionistas = async () => {
     }
 }
 
-// Escuchar cambios en el input para buscar con debounce
 watch(busquedaComisionista, () => {
     clearTimeout(timeoutComisionista)
     timeoutComisionista = setTimeout(() => {
         buscarComisionistas()
-    }, 300) // Espera 300ms después de dejar de escribir
+    }, 300)
 })
 
 const abrirBusquedaComisionista = () => {
     showComisionistaDropdown.value = true
     if (comisionistasResultados.value.length === 0) {
-        buscarComisionistas() // Buscar los primeros 50 si está vacío
+        buscarComisionistas()
     }
 }
 
@@ -190,7 +192,6 @@ const agregarMayorista = () => {
         return
     }
     const suc = props.sucursales.find(s => s.id === nuevaMayoristaSucursal.value)
-    // Buscar en la lista de resultados o en la de props (por si es uno existente)
     const com = comisionistasResultados.value.find(c => c.id === nuevaMayoristaComisionista.value) || 
                 props.comisionistas.find(c => c.id === nuevaMayoristaComisionista.value)
                 
@@ -285,6 +286,7 @@ const enviar = async () => {
                 cambios: cambiosDetectados.value,
                 motivo: motivo.value || null,
                 observacion: observacion.value || null,
+                fecha_vigencia: fechaVigencia.value,
             }
         )
         if (data.success) {
@@ -326,6 +328,24 @@ const enviar = async () => {
                     </button>
                 </div>
 
+                <!-- 🔥 FECHA DE VIGENCIA (ARRIBA) -->
+                <div class="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-3 shadow-sm">
+                    <div class="flex items-center gap-2 mb-2">
+                        <div class="w-8 h-8 rounded-full bg-blue-100 flex items-center justify-center text-blue-600">
+                            <i class="fas fa-calendar-alt"></i>
+                        </div>
+                        <div>
+                            <h2 class="text-sm font-bold text-blue-900">Fecha de Vigencia</h2>
+                            <p class="text-[10px] text-blue-700">¿A partir de cuándo deben aplicarse estos precios?</p>
+                        </div>
+                    </div>
+                    <input type="date" v-model="fechaVigencia" required
+                           class="w-full px-3 py-2 border border-blue-300 rounded text-sm focus:ring-1 focus:ring-blue-500 outline-none bg-white font-semibold text-blue-900">
+                    <p class="text-[10px] text-blue-600 mt-2">
+                        <i class="fas fa-info-circle mr-1"></i> Si la fecha es hoy, se aplicará en cuanto sea aprobado. Si es futura, se aplicará automáticamente ese día.
+                    </p>
+                </div>
+
                 <!-- Solicitudes pendientes (aviso) -->
                 <div v-if="solicitudesPendientes.length > 0" class="mb-3 bg-amber-50 border border-amber-200 rounded-lg p-3">
                     <div class="flex items-start gap-2">
@@ -335,7 +355,7 @@ const enviar = async () => {
                                 Hay {{ solicitudesPendientes.length }} solicitud(es) pendiente(s) para este producto
                             </p>
                             <p class="text-[10px] text-amber-700 mt-0.5">
-                                Puedes enviar otra, se aplicarán en orden cronológico al ser aprobadas.
+                                Puedes enviar otra, se aplicarán en orden cronológico.
                             </p>
                         </div>
                     </div>
@@ -386,7 +406,6 @@ const enviar = async () => {
                     <!-- Form nueva sucursal -->
                     <div v-if="mostrarNuevaSucursal" class="bg-emerald-50 border border-emerald-200 rounded p-2 mb-3">
                         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                            <!-- AUTOCOMPLETE SUCURSAL -->
                             <div class="relative" ref="sucursalInputRef">
                                 <input 
                                     type="text" 
@@ -462,8 +481,6 @@ const enviar = async () => {
                     <!-- Form nuevo mayorista -->
                     <div v-if="mostrarNuevaMayorista" class="bg-emerald-50 border border-emerald-200 rounded p-2 mb-3">
                         <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                            
-                            <!-- 1. AUTOCOMPLETE SUCURSAL -->
                             <div class="relative">
                                 <input 
                                     type="text" 
@@ -485,7 +502,6 @@ const enviar = async () => {
                                 </div>
                             </div>
 
-                            <!-- 2. AUTOCOMPLETE COMISIONISTA (Server Side) -->
                             <div class="relative" ref="comisionistaInputRef">
                                 <input 
                                     type="text" 
@@ -519,11 +535,9 @@ const enviar = async () => {
                                 </div>
                             </div>
 
-                            <!-- 3. PRECIO -->
                             <input type="number" step="0.01" min="0" v-model.number="nuevaMayoristaPrecio"
                                 placeholder="Precio" class="px-2 py-1.5 border border-gray-300 rounded text-xs w-full focus:ring-1 focus:ring-primary-500 outline-none">
                             
-                            <!-- 4. BOTÓN AGREGAR -->
                             <button @click="agregarMayorista"
                                     class="px-3 py-1.5 bg-emerald-600 text-white rounded text-xs hover:bg-emerald-700 transition font-medium">
                                 Agregar

@@ -15,13 +15,16 @@ class PrecioBitacora extends Model
         'IdCliente', 'IdSucursal', 'IdProductoVenta', 'TipoPrecio',
         'IdSucursalAfectada', 'IdIdentificadorAfectado',
         'PrecioAnterior', 'PrecioNuevo', 'Accion',
-        'IdSolicitud', 'IdOperadorSolicita', 'IdOperadorAprueba', 'FechaAplicado',
+        'IdSolicitud', 'IdOperadorSolicita', 'IdOperadorAprueba', 
+        'FechaVigencia', // 👈 Agregado
+        'FechaAplicado',
     ];
 
     protected $casts = [
         'PrecioAnterior' => 'decimal:2',
         'PrecioNuevo' => 'decimal:2',
         'FechaAplicado' => 'datetime',
+        'FechaVigencia' => 'date', // 👈 Agregado
     ];
 
     public function producto()

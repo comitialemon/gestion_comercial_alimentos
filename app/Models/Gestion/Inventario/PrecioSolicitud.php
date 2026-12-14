@@ -18,13 +18,14 @@ class PrecioSolicitud extends Model
 
     protected $fillable = [
         'IdCliente', 'IdSucursal', 'IdProductoVenta', 'IdOperadorSolicita',
-        'Estado', 'Motivo', 'Observacion', 'FechaSolicitud',
-        'IdOperadorActualiza', 'FechaActualiza',
+        'Estado', 'Motivo', 'Observacion', 'FechaVigencia', // 👈 Agregado
+        'FechaSolicitud', 'IdOperadorActualiza', 'FechaActualiza',
     ];
 
     protected $casts = [
-        'FechaSolicitud' => 'datetime',
+        'FechaSolicitud' => 'date',
         'FechaActualiza' => 'datetime',
+        'FechaVigencia' => 'date', // 👈 Agregado
     ];
 
     public function detalles()

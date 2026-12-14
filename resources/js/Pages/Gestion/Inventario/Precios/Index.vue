@@ -2,7 +2,6 @@
 import AppLayout from '@/Layouts/AppLayout.vue'
 import { ref, watch } from 'vue'
 import { router, Link } from '@inertiajs/vue3'
-// 🔥 IMPORTAMOS EL MODAL
 import ModalReportePrecios from './Components/ModalReportePrecios.vue'
 
 defineOptions({ layout: AppLayout })
@@ -13,8 +12,18 @@ const props = defineProps({
 })
 
 const search = ref(props.filtros?.search || '')
-// 🔥 VARIABLE PARA EL MODAL
 const modalReporteVisible = ref(false)
+const actualizando = ref(false)
+
+const refrescar = () => {
+    actualizando.value = true
+    router.reload({
+        only: ['productos'],
+        preserveScroll: true,
+        preserveState: true,
+        onFinish: () => { actualizando.value = false }
+    })
+}
 
 let timeout
 watch(search, () => {
@@ -49,18 +58,27 @@ const irAHistorial = (id) => router.get(`/gestion/inventario/precios/${id}/histo
                     </div>
                     
                     <!-- 🔥 BOTONES DE CABECERA -->
-                    <div class="flex gap-2 w-full sm:w-auto">
+                    <div class="flex flex-wrap gap-2 w-full sm:w-auto">
+                        
+                        <!-- Botón Actualizar -->
+                        <button @click="refrescar" :disabled="actualizando"
+                                class="px-3 py-1.5 bg-white border border-gray-300 text-gray-700 rounded-lg text-xs flex items-center gap-1.5 hover:bg-gray-50 transition flex-1 sm:flex-initial justify-center disabled:opacity-50">
+                            <i :class="actualizando ? 'fas fa-spinner fa-spin' : 'fas fa-sync-alt'"></i>
+                            <span>Actualizar</span>
+                        </button>
+
                         <button @click="modalReporteVisible = true"
                                 class="px-3 py-1.5 bg-blue-600 text-white rounded-lg text-xs flex items-center gap-1.5 hover:bg-blue-700 transition flex-1 sm:flex-initial justify-center">
                             <i class="fas fa-file-invoice text-[10px]"></i>
-                            <span>Reporte de Precios</span>
+                            <span>Reporte PDF</span>
                         </button>
 
-                        <Link href="/gestion/inventario/precios/pendientes"
+                        <!-- 🔥 MIS SOLICITUDES (Reemplaza al de pendientes) -->
+                        <Link href="/gestion/inventario/precios/mis-solicitudes"
                               class="px-3 py-1.5 bg-white border rounded-lg text-xs flex items-center gap-1.5 hover:bg-gray-50 transition flex-1 sm:flex-initial justify-center"
                               :style="{ borderColor: `var(--color-primary-300)` }">
-                            <i class="fas fa-clock text-[10px]" :style="{ color: `var(--color-primary-600)` }"></i>
-                            <span>Ver pendientes</span>
+                            <i class="fas fa-list-alt text-[10px]" :style="{ color: `var(--color-primary-600)` }"></i>
+                            <span>Solicitudes</span>
                         </Link>
                     </div>
                 </div>
@@ -94,7 +112,18 @@ const irAHistorial = (id) => router.get(`/gestion/inventario/precios/${id}/histo
                             <tbody class="divide-y divide-gray-100">
                                 <tr v-for="p in productos.data" :key="p.IdDetalleProducto" class="hover:bg-gray-50">
                                     <td class="px-3 py-2 font-mono text-gray-500">{{ p.Codigo || '-' }}</td>
-                                    <td class="px-3 py-2 font-medium text-gray-800">{{ p.Detalle }}</td>
+                                    
+                                    <!-- NOMBRE CON PUNTITO DE TRÁMITE -->
+                                    <td class="px-3 py-2 font-medium text-gray-800">
+                                        <div class="flex items-center gap-1.5">
+                                            {{ p.Detalle }}
+                                            <span v-if="p.tiene_tramite" 
+                                                  class="inline-block w-2.5 h-2.5 bg-amber-400 rounded-full cursor-help" 
+                                                  title="Este producto tiene un cambio de precio pendiente o programado en curso.">
+                                            </span>
+                                        </div>
+                                    </td>
+                                    
                                     <td class="px-3 py-2 text-right text-gray-700">
                                         Bs. {{ Number(p.PrecioVenta).toFixed(2) }}
                                     </td>
@@ -146,7 +175,7 @@ const irAHistorial = (id) => router.get(`/gestion/inventario/precios/${id}/histo
             </div>
         </div>
 
-        <!-- 🔥 AQUI VA EL MODAL -->
+        <!-- MODAL REPORTE PDF -->
         <ModalReportePrecios v-model:visible="modalReporteVisible" />
     </div>
 </template>

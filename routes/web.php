@@ -469,6 +469,7 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
             Route::prefix('/precios')->group(function () {
                 Route::get('/', [PreciosController::class, 'index'])->name('precios.index');
                 Route::get('/pendientes', [PreciosController::class, 'pendientes'])->name('precios.pendientes');
+                Route::get('/mis-solicitudes', [PreciosController::class, 'misSolicitudes'])->name('precios.mis-solicitudes');
                 Route::get('/{idProducto}/editar', [PreciosController::class, 'editar'])->name('precios.editar');
                 Route::post('/{idProducto}/solicitar', [PreciosController::class, 'solicitar'])->name('precios.solicitar');
                 Route::get('/{idProducto}/historial', [PreciosController::class, 'historial'])->name('precios.historial');
