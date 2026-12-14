@@ -16,19 +16,50 @@ const emit = defineEmits(['cerrar'])
 const isMobile = ref(false)
 const handleResize = () => { isMobile.value = window.innerWidth < 640 }
 
+// 🔥 AGRUPAMOS POR PRODUCTO EN EL FRONTEND
+const productosConsolidados = computed(() => {
+    const agrupado = {};
+
+    // Recorremos los contenedores que nos manda el backend
+    props.detallesAgrupados?.forEach(contenedor => {
+        contenedor.productos?.forEach(prod => {
+            const id = prod.IdProducto;
+            // Si el producto no existe en el nuevo objeto, lo creamos
+            if (!agrupado[id]) {
+                agrupado[id] = {
+                    IdProducto: id,
+                    Codigo: prod.Codigo,
+                    Descripcion: prod.Descripcion,
+                    CantidadTotal: 0,
+                    Precio: prod.Precio,
+                    Subtotal: 0
+                };
+            }
+            // Sumamos la cantidad y el subtotal
+            agrupado[id].CantidadTotal += Number(prod.Cantidad) || 0;
+            agrupado[id].Subtotal += Number(prod.Subtotal) || 0;
+        });
+    });
+
+    // Convertimos el objeto a un array y lo ordenamos alfabéticamente por descripción
+    return Object.values(agrupado).sort((a, b) => a.Descripcion.localeCompare(b.Descripcion));
+})
+
+// 🔥 AHORA LOS TOTALES SE BASAN EN LOS PRODUCTOS CONSOLIDADOS
 const totalUnidades = computed(() => {
     let total = 0
-    props.detallesAgrupados?.forEach(item => {
-        item.productos?.forEach(p => { total += Number(p.Cantidad) || 0 })
+    productosConsolidados.value.forEach(item => {
+        total += Number(item.CantidadTotal) || 0
     })
     return total
 })
 
-const totalContenedores = computed(() => props.detallesAgrupados?.length || 0)
+const totalContenedores = computed(() => {
+    return props.pedido?.TotalContenedores || 0
+})
+
 const totalProductos = computed(() => {
-    let total = 0
-    props.detallesAgrupados?.forEach(item => { total += item.productos?.length || 0 })
-    return total
+    return productosConsolidados.value.length || 0
 })
 
 const fechaPedido = computed(() => {
@@ -40,13 +71,12 @@ const fechaPedido = computed(() => {
     return '-'
 })
 
-// 🔥 LÍNEA DE TIEMPO (SIN "En Cámara")
+// LÍNEA DE TIEMPO
 const timelineCompacto = computed(() => {
     const estado = props.pedido?.EstadoPedido
     const historial = props.pedido?.historial || []
     const envio = props.pedido?.envio
 
-    // Detectar si es provincia (tiene envío por transportadora)
     const esProvincia = envio?.IdTransportadora != null || estado === 'En Transportadora'
     
     const getFechaEstado = (estadoNombre) => {
@@ -55,7 +85,6 @@ const timelineCompacto = computed(() => {
         return null
     }
 
-    // ❌ ELIMINADO: paso 'En Cámara' / 'Armado'
     const pasos = [
         { key: 'Pendiente', short: 'Pagado', icon: 'fa-credit-card', fecha: getFechaEstado('Pendiente') },
         { key: 'En Distribución', short: 'Despachado', icon: 'fa-truck', fecha: getFechaEstado('En Distribución') },
@@ -135,14 +164,13 @@ onUnmounted(() => window.removeEventListener('resize', handleResize))
 
             <div class="flex-1 overflow-y-auto p-3 space-y-3">
 
-                <!-- LÍNEA DE TIEMPO (SIN "En Cámara") -->
+                <!-- LÍNEA DE TIEMPO -->
                 <div v-if="['Pendiente', 'En Distribución', 'En Transportadora', 'Recibido'].includes(pedido.EstadoPedido)"
                      class="bg-gray-50 border border-gray-200 rounded-xl p-3 sm:p-4">
 
                     <div class="flex justify-between items-center mb-1 flex-wrap gap-2">
                         <span class="text-[10px] font-bold text-gray-500 uppercase tracking-wide">Seguimiento del Pedido</span>
                         <div class="flex items-center gap-2 flex-wrap">
-                            <!-- 🔥 Mostramos la transportadora desde el identificador y el costo -->
                             <span v-if="pedido.envio?.NumeroGuia" class="text-[9px] font-mono bg-white border border-gray-300 px-1.5 py-0.5 rounded text-gray-600">
                                 Guía: {{ pedido.envio.NumeroGuia }}
                             </span>
@@ -227,29 +255,33 @@ onUnmounted(() => window.removeEventListener('resize', handleResize))
                     </div>
                 </div>
 
-                <!-- LISTA DE CONTENEDORES -->
+                <!-- 🔥 LISTA DE PRODUCTOS CONSOLIDADOS (AGRUPADOS) -->
                 <div>
                     <h4 class="text-xs font-semibold text-gray-700 mb-2 flex items-center gap-1.5">
-                        <i class="fas fa-layer-group text-primary-500 text-[10px]"></i> Detalle de Productos
+                        <i class="fas fa-box text-primary-500 text-[10px]"></i> Detalle de Productos
                     </h4>
-                    <div v-if="detallesAgrupados.length === 0" class="text-center text-gray-400 py-6 bg-gray-50 rounded-lg border border-dashed border-gray-200">
+                    <div v-if="productosConsolidados.length === 0" class="text-center text-gray-400 py-6 bg-gray-50 rounded-lg border border-dashed border-gray-200">
                         <p class="text-sm">No hay productos registrados</p>
                     </div>
-                    <div v-else class="space-y-2">
-                        <div v-for="(item, idx) in detallesAgrupados" :key="idx" class="border border-gray-200 rounded-lg overflow-hidden bg-white">
-                            <div class="flex items-center justify-between px-3 py-1.5 bg-gray-50 border-b border-gray-200">
-                                <span class="font-semibold text-gray-800 text-xs">{{ item.Codigo }}</span>
-                                <span class="text-[10px] text-gray-500">{{ formatearNumero(item.total_unidades) }} und</span>
-                            </div>
-                            <table class="w-full text-left border-collapse">
-                                <tbody class="divide-y divide-gray-50">
-                                    <tr v-for="(producto, pIdx) in item.productos" :key="pIdx" class="hover:bg-gray-50 transition">
-                                        <td class="py-1.5 px-3 text-xs text-gray-700">{{ producto.Descripcion }}</td>
-                                        <td class="py-1.5 px-3 text-right font-semibold text-gray-800 text-xs">{{ formatearNumero(producto.Cantidad) }}</td>
-                                    </tr>
-                                </tbody>
-                            </table>
-                        </div>
+                    <div v-else class="border border-gray-200 rounded-lg overflow-hidden bg-white">
+                        <table class="w-full text-left border-collapse">
+                            <thead>
+                                <tr class="bg-gray-50 text-[10px] uppercase text-gray-500 border-b border-gray-200">
+                                    <th class="py-2 px-3 font-semibold">Producto</th>
+                                    <th class="py-2 px-3 font-semibold text-right">Cantidad Total</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-gray-100">
+                                <tr v-for="(item, idx) in productosConsolidados" :key="idx" class="hover:bg-gray-50 transition">
+                                    <td class="py-2 px-3 text-xs text-gray-700">
+                                        {{ item.Descripcion }}
+                                    </td>
+                                    <td class="py-2 px-3 text-right font-bold text-gray-800 text-xs">
+                                        {{ formatearNumero(item.CantidadTotal) }} und
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
                     </div>
                 </div>
             </div>

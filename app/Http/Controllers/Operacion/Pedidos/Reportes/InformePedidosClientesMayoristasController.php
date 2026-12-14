@@ -1467,22 +1467,78 @@ class InformePedidosClientesMayoristasController extends Controller
     {
         $html = '<table class="matriz-table">';
         $html .= '<tr><th style="width:16%;">SUCURSAL</th>';
+        
+        // Columnas de productos
         foreach ($matriz['productos'] as $p) {
             $html .= '<th style="width:' . (64/count($matriz['productos'])) . '%;">' . htmlspecialchars($p['nombre'], ENT_QUOTES, 'UTF-8') . '</th>';
         }
         $html .= '<th style="width:8%;">TOTAL</th></tr>';
+
+        $fechaFiltro = request('fecha'); 
+        $esCiudad = (request('tipo_ubicacion') === 'ciudad');
 
         foreach ($matriz['sucursales'] as $sucursal) {
             $html .= '<tr><td class="sucursal-titulo" colspan="' . (count($matriz['productos']) + 2) . '">' . htmlspecialchars($sucursal['nombre'], ENT_QUOTES, 'UTF-8') . '</td></tr>';
             
             foreach ($sucursal['operadores'] as $operador) {
                 $html .= '<tr class="operador-fila">';
-                $html .= '<td class="operador-nombre">- ' . htmlspecialchars($operador['nombre'], ENT_QUOTES, 'UTF-8') . '</td>';
+                $html .= '<td class="operador-nombre"><strong>- ' . htmlspecialchars($operador['nombre'], ENT_QUOTES, 'UTF-8') . '</strong></td>';
+                
                 foreach ($operador['valores'] as $valor) {
                     $html .= '<td class="operador-cantidad">' . number_format($valor, 2) . '</td>';
                 }
                 $html .= '<td class="operador-total">' . number_format($operador['total'], 2) . '</td>';
                 $html .= '</tr>';
+
+                // 🔥 SI ES CIUDAD, BUSCAMOS LAS SUCURSALES EN LA BD
+                if ($esCiudad) {
+                    $nombreOperador = trim($operador['nombre']);
+                    
+                    $query = DB::connection('mysql_gestion_comercial_alimentos')
+                        ->table('pedidos_clientes as p')
+                        ->join('todos_operador as op', 'p.IdOperador', '=', 'op.IdOperador')
+                        ->join('todos_identificador as iden', 'op.IdIdentificador', '=', 'iden.IdIdentificador')
+                        ->join('pedidos_clientes_sucursales_entrega as s', 'p.IdSucursalEntrega', '=', 's.IdSucursalEntrega')
+                        ->join('pedidos_clientes_detalle as d', 'p.IdPedidoCliente', '=', 'd.IdPedidoCliente')
+                        ->join('inventario_productodetalle as prod', 'd.IdProducto', '=', 'prod.IdProducto')
+                        ->where('iden.Nombre', 'LIKE', '%' . $nombreOperador . '%') // Buscamos por nombre
+                        ->where('p.IdCliente', session('cliente_id'))
+                        ->where('p.ActivoInactivo', 1)
+                        ->where('p.TipoEntrega', 'envio');
+                        
+                    if ($fechaFiltro) {
+                        $query->whereDate('p.FechaEntrega', $fechaFiltro);
+                    }
+
+                    $sucursalesRaw = $query
+                        ->select('s.Nombre as SucursalNombre', 'prod.IdProducto', 'prod.Descripcion as ProductoNombre', DB::raw('SUM(d.Cantidad) as TotalCantidad'))
+                        ->groupBy('s.IdSucursalEntrega', 's.Nombre', 'prod.IdProducto', 'prod.Descripcion')
+                        ->get();
+
+                    $sucursalesAgrupadas = [];
+                    foreach ($sucursalesRaw as $item) {
+                        // Guardamos agrupado por el Nombre de la sucursal
+                        $sucursalesAgrupadas[$item->SucursalNombre][$item->ProductoNombre] = (float) $item->TotalCantidad;
+                    }
+
+                    // Pintar subfilas de sucursales
+                    foreach ($sucursalesAgrupadas as $nomSucursal => $productosCantidades) {
+                        $html .= '<tr style="background-color: #fafafa;">';
+                        $html .= '<td class="operador-nombre" style="padding-left: 30px; font-style: italic; font-size: 7px; color: #555;">';
+                        $html .= '↳ ' . htmlspecialchars($nomSucursal, ENT_QUOTES, 'UTF-8');
+                        $html .= '</td>';
+                        
+                        $totalSubSucursal = 0;
+                        foreach ($matriz['productos'] as $p) {
+                            $pNombre = $p['nombre'];
+                            $cantidad = $productosCantidades[$pNombre] ?? 0;
+                            $html .= '<td class="operador-cantidad" style="font-style: italic; font-size: 7px; color: #555;">' . ($cantidad > 0 ? number_format($cantidad, 2) : '-') . '</td>';
+                            $totalSubSucursal += $cantidad;
+                        }
+                        $html .= '<td class="operador-total" style="font-style: italic; font-size: 7px; color: #555;">' . number_format($totalSubSucursal, 2) . '</td>';
+                        $html .= '</tr>';
+                    }
+                }
             }
             
             $html .= '<tr class="subtotal">';

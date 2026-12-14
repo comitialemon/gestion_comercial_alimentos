@@ -1394,42 +1394,18 @@ class PedidoClienteController extends Controller
                     ->with('error', 'Tu usuario no tiene un Grupo de Clientes asignado.');
             }
 
-            $detallesAgrupados = $pedido->detalles->groupBy('OrdenContenedor')->map(function($items, $orden) {
+            // 🔥 AGRUPAMOS POR PRODUCTO
+            $detallesAgrupados = $pedido->detalles->groupBy('IdProducto')->map(function ($items) {
                 $primerItem = $items->first();
-                $contenedor = $primerItem->contenedor;
-                $total = $items->sum('Cantidad');
-                $subtotal = $items->sum(function($item) {
-                    return $item->Cantidad * $item->Precio;
-                });
-
-                $subCliente = $primerItem->subClienteOperador;
-                $subClienteNombre = $subCliente
-                    ? ($subCliente->Alias ?: ($subCliente->identificador->Nombre ?? null))
-                    : null;
-
+                
                 return [
-                    'IdContenedor' => $primerItem->IdContenedor,
-                    'Codigo' => $contenedor ? $contenedor->Codigo : '-',
-                    'Orden' => intval($orden),
-                    'CapacidadTotal' => $contenedor ? $contenedor->CapacidadTotal : 0,
-                    'EsProductoUnico' => $contenedor ? (bool)$contenedor->EsProductoUnico : false,
-                    'IdSubClienteOperador' => $primerItem->IdSubClienteOperador,
-                    'SubClienteNombre' => $subClienteNombre,
-                    'productos' => $items->map(function($item) {
-                        return [
-                            'IdProducto' => $item->IdProducto,
-                            'Codigo' => $item->producto ? $item->producto->Codigo : '-',
-                            'Descripcion' => $item->producto ? $item->producto->Descripcion : '-',
-                            'Cantidad' => $item->Cantidad,
-                            'Precio' => $item->Precio,
-                            'Subtotal' => $item->Cantidad * $item->Precio,
-                            'IdGrupoAnalisis' => $item->producto ? $item->producto->IdGrupoAnalisis : null,
-                            'IdPedidoClienteDetalle' => $item->IdPedidoClienteDetalle,
-                        ];
-                    }),
-                    'total_unidades' => $total,
-                    'subtotal' => $subtotal,
-                    'esta_completo' => $total == ($contenedor ? $contenedor->CapacidadTotal : 0),
+                    'IdProducto' => $primerItem->IdProducto,
+                    'Codigo' => $primerItem->producto ? $primerItem->producto->Codigo : '-',
+                    'Descripcion' => $primerItem->producto ? $primerItem->producto->Descripcion : 'Sin nombre',
+                    'CantidadTotal' => (float) $items->sum('Cantidad'),
+                    'Precio' => (float) $primerItem->Precio,
+                    'Subtotal' => (float) $items->sum(fn($i) => $i->Cantidad * $i->Precio),
+                    'IdGrupoAnalisis' => $primerItem->producto ? $primerItem->producto->IdGrupoAnalisis : null,
                 ];
             })->values();
 
@@ -1513,9 +1489,6 @@ class PedidoClienteController extends Controller
                 ];
             }
 
-            // ============================================================
-            // ✅ Info de envío + ciudad + tipo entrega + sucursales
-            // ============================================================
             $esCiudad = $this->operadorEsCiudad();
             $tipoEntregaActual = $pedido->TipoEntrega ?: 'envio';
 
@@ -1527,7 +1500,6 @@ class PedidoClienteController extends Controller
             $esGratisActual   = null;
             $fechaEntregaActual = $pedido->FechaEntrega;
             
-            // NUEVO: Obtener las sucursales del operador para el selector
             $sucursalesEntregaOp = [];
             if ($esCiudad && $idIdentificador) {
                 $sucursalesEntregaOp = \App\Models\Operacion\Pedidos\ClientesMayoristas\SucursalEntrega::porContexto()
@@ -1591,13 +1563,13 @@ class PedidoClienteController extends Controller
                 'tieneBilleteraActiva' => $tieneBilleteraActiva,
                 'billeteraInfo' => $billeteraInfo,
                 'esCiudad' => $esCiudad,
-                'sucursalesEntrega' => $sucursalesEntregaOp, // 🔥 NUEVO: Enviamos el listado
+                'sucursalesEntrega' => $sucursalesEntregaOp,
                 'envioInfo' => [
                     'fecha_entrega'         => $fechaEntregaActual,
                     'tipo_entrega'          => $tipoEntregaActual,
                     'es_ciudad'             => $esCiudad,
                     'es_gratis'             => $esGratisActual,
-                    'id_sucursal_entrega'   => $idSucursalEntregaActual, // 🔥 NUEVO
+                    'id_sucursal_entrega'   => $idSucursalEntregaActual,
                     'costo_envio_actual'    => (float) $costoEnvioActual,
                     'subtotal'              => (float) $totalGeneral,
                     'total_con_envio'       => round((float) $totalGeneral + (float) $costoEnvioActual, 2),
@@ -2328,7 +2300,7 @@ class PedidoClienteController extends Controller
         }
     }
 
-     public function show($id)
+    public function show($id)
     {
         try {
             $clienteId = session('cliente_id');
@@ -2342,7 +2314,7 @@ class PedidoClienteController extends Controller
                     'detalles.producto', 
                     'detalles.contenedor',
                     'detalles.subClienteOperador.identificador',
-                    'envio.transportadora.identificador', // 🔥 ACTUALIZADO
+                    'envio.transportadora.identificador',
                     'historial'             
                 ])
                 ->first();
@@ -2352,6 +2324,7 @@ class PedidoClienteController extends Controller
                     ->with('error', 'El pedido no existe.');
             }
 
+            // 🔥 VOLVEMOS AL GROUP BY POR CONTENEDOR ORIGINAL
             $detallesAgrupados = $pedido->detalles->groupBy('OrdenContenedor')->map(function($items, $orden) {
                 $primerItem = $items->first();
                 $contenedor = $primerItem->contenedor;
