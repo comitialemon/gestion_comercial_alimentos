@@ -17,7 +17,7 @@ class OficialController extends Controller
         $operadorId = session('operador_id');
 
         // =============================================
-        // 🔥 VERIFICAR TIPO DE OPERADOR
+        // 🔥 1. VERIFICAR TIPO DE OPERADOR
         // =============================================
         $tipoOperadorId = null;
         $esVentaMostrador = false;
@@ -32,9 +32,9 @@ class OficialController extends Controller
         }
 
         // =============================================
-        // 🔥 NOTIFICACIONES PARA EL INICIO
+        // 🔥 2. ROLES (NotificacionTipo) DEL OPERADOR
         // =============================================
-        $notificacionesInicio = [];
+        $roles = [];
         if ($operadorId && $clienteId) {
             $roles = DB::connection('mysql_gestion_comercial_alimentos')
                 ->table('operador_notificaciones as on')
@@ -46,10 +46,22 @@ class OficialController extends Controller
                 ->map(fn ($n) => trim((string) $n))
                 ->filter()
                 ->toArray();
+        }
 
-            // =============================================
+        // 🔥 NUEVO: si tiene el NotificacionTipo "VentaMostrador"
+        //    → mismo comportamiento que VentaMostrador del menú oficial
+        if (in_array('VentaMostrador', $roles, true)) {
+            $esVentaMostrador = true;
+        }
+
+        // =============================================
+        // 🔥 3. NOTIFICACIONES PARA EL INICIO
+        // =============================================
+        $notificacionesInicio = [];
+
+        if ($operadorId && $clienteId) {
+
             // CALIDAD → Reclamos pendientes / en revisión
-            // =============================================
             if (in_array('CALIDAD', $roles, true)) {
                 $cantidad = DB::connection('mysql_gestion_comercial_alimentos')
                     ->table('pedidos_clientes_reclamos')
@@ -71,9 +83,7 @@ class OficialController extends Controller
                 }
             }
 
-            // =============================================
             // TESORERIA → Devoluciones por reembolsar
-            // =============================================
             if (in_array('TESORERIA', $roles, true)) {
                 $cantidad = DB::connection('mysql_gestion_comercial_alimentos')
                     ->table('pedidos_clientes_reclamos')
@@ -95,9 +105,7 @@ class OficialController extends Controller
                 }
             }
 
-            // =============================================
             // CAMARA → Pedidos Pendientes (por armar)
-            // =============================================
             if (in_array('CAMARA', $roles, true)) {
                 $cantidad = DB::connection('mysql_gestion_comercial_alimentos')
                     ->table('pedidos_clientes')
@@ -119,9 +127,7 @@ class OficialController extends Controller
                 }
             }
 
-            // =============================================
             // DISTRIBUCION → Pedidos En Distribución (por despachar)
-            // =============================================
             if (in_array('DISTRIBUCION', $roles, true)) {
                 $cantidad = DB::connection('mysql_gestion_comercial_alimentos')
                     ->table('pedidos_clientes')
@@ -171,7 +177,7 @@ class OficialController extends Controller
         }
 
         // =============================================
-        // 🔥 1. OBTENER TODAS LAS FECHAS PENDIENTES
+        // 🔥 4. OBTENER TODAS LAS FECHAS PENDIENTES
         // =============================================
         $todasFechasPendientes = DB::connection('mysql_gestion_comercial_alimentos')
             ->table('impuestos_ventas')
@@ -195,7 +201,7 @@ class OficialController extends Controller
             ->get();
 
         // =============================================
-        // 🔥 2. LA FECHA MÁS RECIENTE ES LA "ACTUAL"
+        // 🔥 5. LA FECHA MÁS RECIENTE ES LA "ACTUAL"
         // =============================================
         $fechaActual = $todasFechasPendientes->first();
         $otrasFechas = $todasFechasPendientes->slice(1)->values();
@@ -212,7 +218,7 @@ class OficialController extends Controller
         ];
 
         // =============================================
-        // 🔥 3. TRAER CONCEPTOS Y CALCULAR DIFERENCIA
+        // 🔥 6. TRAER CONCEPTOS Y CALCULAR DIFERENCIA
         // =============================================
         if ($fechaActual) {
             $fechaStr = $fechaActual->fecha_raw;

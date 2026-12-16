@@ -69,12 +69,29 @@ class HandleInertiaRequests extends Middleware
             $operadorTipoDetalle = $tipo->Detalle ?? null;
         }
 
+        // 🔥 NUEVO: NotificacionTipo (roles) del operador en el cliente actual
+        $notificacionTipos = [];
+        if (session('operador_id') && session('cliente_id')) {
+            $notificacionTipos = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('operador_notificaciones as on')
+                ->join('notificaciones_tipos as nt', 'on.IdNotificacionTipo', '=', 'nt.IdNotificacionTipo')
+                ->where('on.IdOperador', session('operador_id'))
+                ->where('on.IdCliente', session('cliente_id'))
+                ->where('on.ActivoInactivo', 1)
+                ->pluck('nt.Nombre')
+                ->map(fn ($n) => trim((string) $n))
+                ->filter()
+                ->values()
+                ->toArray();
+        }
+
         $auth = [
             'operador' => [
                 'id'      => (int) session('operador_id'),
                 'nombre'  => (string) $operadorNombre,
                 'tipo_id' => (int) session('operador_tipo_id'),
                 'tipo_detalle' => $operadorTipoDetalle,
+                'notificacion_tipos' => $notificacionTipos, // 🔥 NUEVO
             ],
         ];
 
@@ -97,7 +114,7 @@ class HandleInertiaRequests extends Middleware
             );
         }
 
-        // 🔥 ZONA HORARIA - DEFINIRLA AQUÍ
+        // 🔥 ZONA HORARIA
         $zonaHoraria = session('zona_horaria', config('app.timezone', 'America/La_Paz'));
 
         // 🔥 BILLETERA DEL OPERADOR (con cache de 5 segundos)

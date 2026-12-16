@@ -101,7 +101,7 @@ const aprobarPrecio = async (votoId) => {
 
 const rechazarPrecio = async (votoId) => {
     const comentario = prompt('Motivo del rechazo (opcional):')
-    if (comentario === null) return // Canceló
+    if (comentario === null) return
 
     if (procesando.value) return
     procesando.value = true
@@ -175,45 +175,70 @@ onUnmounted(() => {
         <button
             @click="toggleDropdown"
             class="relative p-1.5 sm:p-2 rounded-lg transition flex-shrink-0"
-            :class="{ 'animate-pulse ring-2 ring-yellow-400 ring-opacity-75': hayNotificaciones, 'hover:bg-white/10': true }"
+            :class="{ 'animate-pulse ring-2 ring-yellow-400 ring-opacity-75': hayNotificaciones }"
             :style="hayNotificaciones ? buttonActiveStyle : buttonStyle"
             title="Notificaciones"
         >
             <i class="fas fa-bell text-xs sm:text-sm"></i>
-            <span v-if="totalGlobal > 0" class="absolute -top-1 -right-1 text-white text-[9px] sm:text-[10px] font-bold rounded-full min-w-[16px] sm:min-w-[18px] h-[16px] sm:h-[18px] flex items-center justify-center px-0.5 sm:px-1 animate-bounce" :style="badgePendienteStyle">
+            <span
+                v-if="totalGlobal > 0"
+                class="absolute -top-1 -right-1 text-white text-[9px] sm:text-[10px] font-bold rounded-full min-w-[16px] sm:min-w-[18px] h-[16px] sm:h-[18px] flex items-center justify-center px-0.5 sm:px-1 animate-bounce"
+                :style="badgePendienteStyle"
+            >
                 {{ totalGlobal > 99 ? '99+' : totalGlobal }}
             </span>
         </button>
 
+        <!-- 🔥 DROPDOWN: clases limpias según móvil/desktop -->
         <div
             v-if="abierto"
-            class="fixed sm:absolute top-16 sm:top-auto sm:right-0 sm:mt-2 w-[calc(100vw-2rem)] sm:w-[440px] bg-white rounded-lg shadow-xl z-50 overflow-hidden border border-gray-200"
-            :class="isMobile ? 'left-1/2 -translate-x-1/2' : 'absolute right-0 mt-2'"
+            :class="isMobile
+                ? 'fixed left-1/2 -translate-x-1/2 top-16 w-[calc(100vw-1rem)] max-h-[calc(100vh-5rem)]'
+                : 'absolute right-0 mt-2 w-[440px] max-h-[520px]'"
+            class="bg-white rounded-lg shadow-xl z-[60] overflow-hidden border border-gray-200 flex flex-col"
         >
-            <div class="border-b" :style="headerStyle">
+            <!-- HEADER -->
+            <div class="border-b flex-shrink-0" :style="headerStyle">
                 <div class="flex items-center justify-between px-3 pt-2.5 pb-1">
-                    <h3 class="text-xs sm:text-sm font-semibold" :style="headerTextStyle"><i class="fas fa-bell mr-1 sm:mr-2 text-xs sm:text-sm"></i> Notificaciones</h3>
+                    <h3 class="text-xs sm:text-sm font-semibold" :style="headerTextStyle">
+                        <i class="fas fa-bell mr-1 sm:mr-2 text-xs sm:text-sm"></i> Notificaciones
+                    </h3>
                     <span v-if="totalGlobal > 0" class="text-[10px] sm:text-xs text-white px-1.5 sm:px-2 py-0.5 rounded-full" :style="badgeStyle">{{ totalGlobal }}</span>
                 </div>
 
                 <div class="flex gap-1 px-2 mt-1 overflow-x-auto">
-                    <button @click="tabActiva = 'sistema'" class="px-3 py-1.5 text-xs font-medium rounded-t-lg transition-colors whitespace-nowrap" :class="tabActiva === 'sistema' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-600 hover:bg-white/50'">
+                    <button
+                        @click="tabActiva = 'sistema'"
+                        class="px-3 py-1.5 text-xs font-medium rounded-t-lg transition-colors whitespace-nowrap"
+                        :class="tabActiva === 'sistema' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-600 hover:bg-white/50'"
+                    >
                         Sistema
                         <span v-if="notificaciones.total > 0" class="ml-1 text-[9px] bg-red-500 text-white px-1.5 py-0.5 rounded-full">{{ notificaciones.total }}</span>
                     </button>
-                    <button @click="tabActiva = 'productos'" class="px-3 py-1.5 text-xs font-medium rounded-t-lg transition-colors whitespace-nowrap" :class="tabActiva === 'productos' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-600 hover:bg-white/50'">
+                    <button
+                        @click="tabActiva = 'productos'"
+                        class="px-3 py-1.5 text-xs font-medium rounded-t-lg transition-colors whitespace-nowrap"
+                        :class="tabActiva === 'productos' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-600 hover:bg-white/50'"
+                    >
                         Productos
                         <span v-if="productosPendientes.length > 0" class="ml-1 text-[9px] bg-amber-500 text-white px-1.5 py-0.5 rounded-full">{{ productosPendientes.length }}</span>
                     </button>
-                    <button @click="tabActiva = 'precios'" class="px-3 py-1.5 text-xs font-medium rounded-t-lg transition-colors whitespace-nowrap" :class="tabActiva === 'precios' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-600 hover:bg-white/50'">
+                    <button
+                        @click="tabActiva = 'precios'"
+                        class="px-3 py-1.5 text-xs font-medium rounded-t-lg transition-colors whitespace-nowrap"
+                        :class="tabActiva === 'precios' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-600 hover:bg-white/50'"
+                    >
                         Precios
                         <span v-if="preciosPendientes.length > 0" class="ml-1 text-[9px] bg-emerald-500 text-white px-1.5 py-0.5 rounded-full">{{ preciosPendientes.length }}</span>
                     </button>
                 </div>
             </div>
 
-            <div class="max-h-[420px] overflow-y-auto bg-white">
-                <div v-if="cargando" class="flex justify-center py-6"><i class="fas fa-spinner fa-spin text-base" :style="spinnerStyle"></i></div>
+            <!-- BODY scrolleable -->
+            <div class="flex-1 overflow-y-auto bg-white">
+                <div v-if="cargando" class="flex justify-center py-6">
+                    <i class="fas fa-spinner fa-spin text-base" :style="spinnerStyle"></i>
+                </div>
 
                 <!-- TAB: SISTEMA -->
                 <div v-else-if="tabActiva === 'sistema'">
@@ -224,7 +249,9 @@ onUnmounted(() => {
                     <div v-else>
                         <div v-for="mod in notificaciones.modulos" :key="mod.tipo" class="mb-1">
                             <div class="px-3 py-1.5 bg-gray-50 border-y border-gray-100 flex justify-between items-center sticky top-0 z-10">
-                                <span class="text-[10px] font-bold text-gray-500 uppercase flex items-center gap-1.5"><i :class="['fas', mod.icono, 'text-[10px]']"></i> {{ mod.titulo }}</span>
+                                <span class="text-[10px] font-bold text-gray-500 uppercase flex items-center gap-1.5">
+                                    <i :class="['fas', mod.icono, 'text-[10px]']"></i> {{ mod.titulo }}
+                                </span>
                                 <span class="text-[9px] bg-gray-200 text-gray-600 px-1.5 py-0.5 rounded-full font-bold">{{ mod.cantidad }} en total</span>
                             </div>
 
@@ -234,7 +261,9 @@ onUnmounted(() => {
                                 @click="irANotificacion(item.url || mod.url)"
                                 class="flex items-start gap-2.5 px-3 py-2.5 border-b border-gray-100 hover:bg-gray-50 cursor-pointer transition"
                             >
-                                <div class="w-7 h-7 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5" :class="mod.color"><i :class="['fas', mod.icono, 'text-[10px]']"></i></div>
+                                <div class="w-7 h-7 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5" :class="mod.color">
+                                    <i :class="['fas', mod.icono, 'text-[10px]']"></i>
+                                </div>
                                 <div class="flex-1 min-w-0">
                                     <p class="text-[11px] font-bold text-gray-800 truncate">{{ item.titulo }}</p>
                                     <p class="text-[10px] text-gray-600 truncate">{{ item.subtitulo }}</p>
@@ -268,6 +297,7 @@ onUnmounted(() => {
                         </div>
                     </div>
                 </div>
+
                 <!-- TAB: PRECIOS -->
                 <div v-else-if="tabActiva === 'precios'">
                     <div v-if="preciosPendientes.length === 0" class="text-center py-8 text-gray-400">
@@ -285,7 +315,6 @@ onUnmounted(() => {
                                 </div>
                             </div>
 
-                            <!-- Resumen de cambios -->
                             <div class="bg-gray-50 rounded p-1.5 mb-2 space-y-0.5">
                                 <div v-for="d in sol.detalles" :key="d.IdSolicitudDetalle" class="flex justify-between text-[9px] text-gray-600">
                                     <span>
@@ -298,17 +327,16 @@ onUnmounted(() => {
                                 </div>
                             </div>
 
-                            <!-- 🔥 BOTONES DE APROBAR/RECHAZAR (debajo de la notificación) -->
                             <div class="flex gap-2 mt-1">
-                                <button 
-                                    @click="aprobarPrecio(sol.IdVoto)" 
+                                <button
+                                    @click="aprobarPrecio(sol.IdVoto)"
                                     :disabled="procesando"
                                     class="flex-1 px-2 py-1.5 bg-green-600 text-white text-[10px] rounded hover:bg-green-700 transition disabled:opacity-50"
                                 >
                                     <i class="fas fa-check mr-1"></i> Aprobar
                                 </button>
-                                <button 
-                                    @click="rechazarPrecio(sol.IdVoto)" 
+                                <button
+                                    @click="rechazarPrecio(sol.IdVoto)"
                                     :disabled="procesando"
                                     class="flex-1 px-2 py-1.5 bg-red-600 text-white text-[10px] rounded hover:bg-red-700 transition disabled:opacity-50"
                                 >
@@ -320,13 +348,13 @@ onUnmounted(() => {
                 </div>
             </div>
 
-            <!-- FOOTER dinámico -->
-            <div v-if="tabActiva === 'productos'" class="px-3 py-2 border-t bg-gray-50 text-center">
+            <!-- FOOTER -->
+            <div v-if="tabActiva === 'productos'" class="px-3 py-2 border-t bg-gray-50 text-center flex-shrink-0">
                 <Link href="/gestion/inventario/productos-aprobacion/pendientes" class="text-[10px] sm:text-xs font-medium transition hover:underline" :style="{ color: 'var(--color-primary)' }">
                     Ver todos los productos <i class="fas fa-arrow-right ml-1 text-[8px]"></i>
                 </Link>
             </div>
-            <div v-if="tabActiva === 'precios'" class="px-3 py-2 border-t bg-gray-50 text-center">
+            <div v-if="tabActiva === 'precios'" class="px-3 py-2 border-t bg-gray-50 text-center flex-shrink-0">
                 <Link href="/gestion/inventario/precios/pendientes" class="text-[10px] sm:text-xs font-medium transition hover:underline" :style="{ color: 'var(--color-primary)' }">
                     Ver todos los cambios de precio <i class="fas fa-arrow-right ml-1 text-[8px]"></i>
                 </Link>
@@ -339,5 +367,4 @@ onUnmounted(() => {
 .line-clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 @keyframes pulse-ring { 0% { box-shadow: 0 0 0 0 rgba(234, 179, 8, 0.7); } 70% { box-shadow: 0 0 0 6px rgba(234, 179, 8, 0); } 100% { box-shadow: 0 0 0 0 rgba(234, 179, 8, 0); } }
 .animate-pulse { animation: pulse-ring 1.5s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
-@media (max-width: 768px) { .notificaciones-dropdown .fixed { top: 56px; max-height: calc(100vh - 70px); overflow-y: auto; } }
 </style>
