@@ -1465,35 +1465,76 @@ class InformePedidosClientesMayoristasController extends Controller
 
     private function generarHTMLMatriz($matriz)
     {
-        $html = '<table class="matriz-table">';
-        $html .= '<tr><th style="width:16%;">SUCURSAL</th>';
-        
-        // Columnas de productos
-        foreach ($matriz['productos'] as $p) {
-            $html .= '<th style="width:' . (64/count($matriz['productos'])) . '%;">' . htmlspecialchars($p['nombre'], ENT_QUOTES, 'UTF-8') . '</th>';
-        }
-        $html .= '<th style="width:8%;">TOTAL</th></tr>';
+        $numProductos = count($matriz['productos']);
 
-        $fechaFiltro = request('fecha'); 
+        // Ancho útil real de la tabla (Legal horizontal 355.6 - márgenes 10+10) = 335.6
+        $anchoUtil = 334;
+
+        // 🔽 REDUCIDO 5mm respecto a la versión anterior
+        $anchoSucursal = 37;   // antes 42  (-5mm)
+
+        // 🔽 REDUCIDO 5mm respecto a la versión anterior
+        $anchoColumna = 17;    // antes 22  (-5mm)
+
+        // Si hay muchos productos, reducimos proporcionalmente para no desbordar
+        if ($numProductos > 0) {
+            $disponible = $anchoUtil - $anchoSucursal - $anchoColumna;
+            $anchoProductoCalculado = floor(($disponible / $numProductos) * 10) / 10;
+            $anchoProducto = min($anchoColumna, $anchoProductoCalculado);
+        } else {
+            $anchoProducto = $anchoColumna;
+        }
+
+        // TOTAL siempre igual al ancho de cada producto
+        $anchoTotal = $anchoProducto;
+
+        // Ancho real que ocupará la tabla (evita que TCPDF reparta sobrante)
+        $anchoTablaReal = $anchoSucursal + ($anchoProducto * $numProductos) + $anchoTotal;
+
+        $html = '<table class="matriz-table" style="width:' . $anchoTablaReal . 'mm; border-collapse:collapse; table-layout:fixed;">';
+
+        // ================= ENCABEZADO =================
+        $html .= '<thead><tr>';
+        $html .= '<th style="width:' . $anchoSucursal . 'mm; text-align:left;">SUCURSAL</th>';
+
+        foreach ($matriz['productos'] as $p) {
+            $nombre = htmlspecialchars($p['nombre'], ENT_QUOTES, 'UTF-8');
+            $nombre = str_replace(' ', '<br>', $nombre); // multilínea forzada
+
+            $html .= '<th style="width:' . $anchoProducto . 'mm; '
+                . 'word-wrap:break-word; white-space:normal; '
+                . 'line-height:1.05; vertical-align:middle; text-align:center; font-size:6px;">'
+                . $nombre . '</th>';
+        }
+
+        $html .= '<th style="width:' . $anchoTotal . 'mm; text-align:center;">TOTAL</th>';
+        $html .= '</tr></thead><tbody>';
+
+        $fechaFiltro = request('fecha');
         $esCiudad = (request('tipo_ubicacion') === 'ciudad');
 
         foreach ($matriz['sucursales'] as $sucursal) {
-            $html .= '<tr><td class="sucursal-titulo" colspan="' . (count($matriz['productos']) + 2) . '">' . htmlspecialchars($sucursal['nombre'], ENT_QUOTES, 'UTF-8') . '</td></tr>';
-            
+            $html .= '<tr><td class="sucursal-titulo" colspan="' . ($numProductos + 2) . '" style="width:' . $anchoTablaReal . 'mm;">'
+                . htmlspecialchars($sucursal['nombre'], ENT_QUOTES, 'UTF-8') . '</td></tr>';
+
             foreach ($sucursal['operadores'] as $operador) {
                 $html .= '<tr class="operador-fila">';
-                $html .= '<td class="operador-nombre"><strong>- ' . htmlspecialchars($operador['nombre'], ENT_QUOTES, 'UTF-8') . '</strong></td>';
-                
+                $html .= '<td class="operador-nombre" style="width:' . $anchoSucursal . 'mm; word-wrap:break-word; white-space:normal;">'
+                    . '<strong>- ' . htmlspecialchars($operador['nombre'], ENT_QUOTES, 'UTF-8') . '</strong></td>';
+
                 foreach ($operador['valores'] as $valor) {
-                    $html .= '<td class="operador-cantidad">' . number_format($valor, 2) . '</td>';
+                    $html .= '<td class="operador-cantidad" style="width:' . $anchoProducto . 'mm;">'
+                        . number_format($valor, 2) . '</td>';
                 }
-                $html .= '<td class="operador-total">' . number_format($operador['total'], 2) . '</td>';
+
+                $html .= '<td class="operador-total" style="width:' . $anchoTotal . 'mm;">'
+                    . number_format($operador['total'], 2) . '</td>';
                 $html .= '</tr>';
 
                 // 🔥 SI ES CIUDAD, BUSCAMOS LAS SUCURSALES EN LA BD
                 if ($esCiudad) {
                     $nombreOperador = trim($operador['nombre']);
-                    
+
                     $query = DB::connection('mysql_gestion_comercial_alimentos')
                         ->table('pedidos_clientes as p')
                         ->join('todos_operador as op', 'p.IdOperador', '=', 'op.IdOperador')
@@ -1501,11 +1542,11 @@ class InformePedidosClientesMayoristasController extends Controller
                         ->join('pedidos_clientes_sucursales_entrega as s', 'p.IdSucursalEntrega', '=', 's.IdSucursalEntrega')
                         ->join('pedidos_clientes_detalle as d', 'p.IdPedidoCliente', '=', 'd.IdPedidoCliente')
                         ->join('inventario_productodetalle as prod', 'd.IdProducto', '=', 'prod.IdProducto')
-                        ->where('iden.Nombre', 'LIKE', '%' . $nombreOperador . '%') // Buscamos por nombre
+                        ->where('iden.Nombre', 'LIKE', '%' . $nombreOperador . '%')
                         ->where('p.IdCliente', session('cliente_id'))
                         ->where('p.ActivoInactivo', 1)
                         ->where('p.TipoEntrega', 'envio');
-                        
+
                     if ($fechaFiltro) {
                         $query->whereDate('p.FechaEntrega', $fechaFiltro);
                     }
@@ -1517,48 +1558,49 @@ class InformePedidosClientesMayoristasController extends Controller
 
                     $sucursalesAgrupadas = [];
                     foreach ($sucursalesRaw as $item) {
-                        // Guardamos agrupado por el Nombre de la sucursal
                         $sucursalesAgrupadas[$item->SucursalNombre][$item->ProductoNombre] = (float) $item->TotalCantidad;
                     }
 
-                    // Pintar subfilas de sucursales
                     foreach ($sucursalesAgrupadas as $nomSucursal => $productosCantidades) {
-                        $html .= '<tr style="background-color: #fafafa;">';
-                        $html .= '<td class="operador-nombre" style="padding-left: 30px; font-style: italic; font-size: 7px; color: #555;">';
+                        $html .= '<tr style="background-color:#fafafa;">';
+                        $html .= '<td class="operador-nombre" style="width:' . $anchoSucursal . 'mm; padding-left:30px; font-style:italic; font-size:7px; color:#555; word-wrap:break-word; white-space:normal;">';
                         $html .= '↳ ' . htmlspecialchars($nomSucursal, ENT_QUOTES, 'UTF-8');
                         $html .= '</td>';
-                        
+
                         $totalSubSucursal = 0;
                         foreach ($matriz['productos'] as $p) {
                             $pNombre = $p['nombre'];
                             $cantidad = $productosCantidades[$pNombre] ?? 0;
-                            $html .= '<td class="operador-cantidad" style="font-style: italic; font-size: 7px; color: #555;">' . ($cantidad > 0 ? number_format($cantidad, 2) : '-') . '</td>';
+                            $html .= '<td class="operador-cantidad" style="width:' . $anchoProducto . 'mm; font-style:italic; font-size:7px; color:#555;">'
+                                . ($cantidad > 0 ? number_format($cantidad, 2) : '-') . '</td>';
                             $totalSubSucursal += $cantidad;
                         }
-                        $html .= '<td class="operador-total" style="font-style: italic; font-size: 7px; color: #555;">' . number_format($totalSubSucursal, 2) . '</td>';
+                        $html .= '<td class="operador-total" style="width:' . $anchoTotal . 'mm; font-style:italic; font-size:7px; color:#555;">'
+                            . number_format($totalSubSucursal, 2) . '</td>';
                         $html .= '</tr>';
                     }
                 }
             }
-            
+
             $html .= '<tr class="subtotal">';
-            $html .= '<td style="text-align:right;padding-right:10px;">SUBTOTAL</td>';
+            $html .= '<td style="width:' . $anchoSucursal . 'mm; text-align:right;padding-right:10px;">SUBTOTAL</td>';
             foreach ($sucursal['subtotal'] as $valor) {
-                $html .= '<td>' . number_format($valor, 2) . '</td>';
+                $html .= '<td style="width:' . $anchoProducto . 'mm;">' . number_format($valor, 2) . '</td>';
             }
-            $html .= '<td>' . number_format($sucursal['total_sucursal'], 2) . '</td>';
+            $html .= '<td style="width:' . $anchoTotal . 'mm;">' . number_format($sucursal['total_sucursal'], 2) . '</td>';
             $html .= '</tr>';
         }
 
         $html .= '<tr class="total">';
-        $html .= '<td style="text-align:right;padding-right:10px;">TOTAL GENERAL</td>';
+        $html .= '<td style="width:' . $anchoSucursal . 'mm; text-align:right;padding-right:10px;">TOTAL GENERAL</td>';
         foreach ($matriz['totales_generales'] as $valor) {
-            $html .= '<td>' . number_format($valor, 2) . '</td>';
+            $html .= '<td style="width:' . $anchoProducto . 'mm;">' . number_format($valor, 2) . '</td>';
         }
-        $html .= '<td>' . number_format($matriz['total_general'], 2) . '</td>';
+        $html .= '<td style="width:' . $anchoTotal . 'mm;">' . number_format($matriz['total_general'], 2) . '</td>';
         $html .= '</tr>';
-        
-        $html .= '</table>';
+
+        $html .= '</tbody></table>';
+
         return $html;
     }
 

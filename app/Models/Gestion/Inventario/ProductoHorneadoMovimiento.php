@@ -11,6 +11,13 @@ class ProductoHorneadoMovimiento extends Model
     protected $primaryKey = 'IdMovimiento';
     public $timestamps = false;
 
+    // 🔥 Constantes para el campo Tipo
+    const TIPO_PRODUCCION = 'PRODUCCION';
+    const TIPO_VENTA = 'VENTA';
+    const TIPO_AJUSTE = 'AJUSTE';
+    const TIPO_MERMA = 'MERMA';
+    const TIPO_REINICIO_DIA = 'REINICIO_DIA';
+
     protected $fillable = [
         'IdCliente', 'IdSucursal', 'IdProductoVendible',
         'Tipo', 'Unidades', 'SaldoResultante',

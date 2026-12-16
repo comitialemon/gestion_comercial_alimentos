@@ -427,6 +427,14 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
                 Route::get('/datos/{fechaId}', [LiquidacionVendedorController::class, 'getDatos'])->name('liquidacion-vendedor.datos');
                 Route::post('/guardar', [LiquidacionVendedorController::class, 'guardar'])->name('liquidacion-vendedor.guardar');
                 Route::get('/mis-liquidaciones', [LiquidacionVendedorController::class, 'liquidacionesPorOperador'])->name('liquidacion-vendedor.mis-liquidaciones');
+                // Vista del formulario
+                Route::get('/informe-excel',[LiquidacionVendedorController::class, 'indexInformeExcel'])
+                    ->name('liquidacion-vendedor.informe-excel');
+                Route::get('/verificar-sucursal',[LiquidacionVendedorController::class, 'verificarLiquidacionesSucursal'])
+                    ->name('liquidacion-vendedor.verificar-sucursal');
+                // Generar Excel
+                Route::get('/exportar-sucursal-excel',[LiquidacionVendedorController::class, 'exportarLiquidacionesSucursalExcel'])
+                    ->name('liquidacion-vendedor.exportar-sucursal-excel');
                 Route::get('/reimprimir/{id}', [LiquidacionVendedorController::class, 'reimprimir'])->name('liquidacion-vendedor.reimprimir');
                 Route::get('/pdf/{id}', [LiquidacionVendedorController::class, 'pdf'])->name('liquidacion-vendedor.pdf');
                     // NUEVA RUTA - Liquidaciones por Sucursal

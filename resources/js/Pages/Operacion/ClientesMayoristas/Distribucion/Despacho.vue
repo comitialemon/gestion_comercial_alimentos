@@ -806,7 +806,7 @@ onUnmounted(() => {
         </div>
 
         <!-- MODAL DESPACHO (N GUÍAS) -->
-        <div v-if="modalEstadoVisible" class="fixed inset-0 bg-black/50 flex items-end sm:items-center justify-center z-50 p-0 sm:p-3"
+        <div v-if="modalEstadoVisible" class="fixed inset-0 bg-black/50 flex items-end sm:items-center justify-center z-50 p-0 sm:p-3" v-no-cerrar-fuera>            
             @click.self="cerrarModalEstado">
             <div class="bg-white w-full sm:max-w-md sm:rounded-xl rounded-t-2xl shadow-xl overflow-hidden max-h-[92vh] flex flex-col">
                 <div class="px-4 py-2.5 bg-primary-600 flex items-center justify-between flex-shrink-0">
@@ -915,7 +915,7 @@ onUnmounted(() => {
         </div>
 
         <!-- MODAL NUEVA TRANSPORTADORA -->
-        <div v-if="modalTransportadoraVisible" class="fixed inset-0 bg-black/50 flex items-end sm:items-center justify-center z-50 p-0 sm:p-3"
+        <div v-if="modalTransportadoraVisible" class="fixed inset-0 bg-black/50 flex items-end sm:items-center justify-center z-50 p-0 sm:p-3" v-no-cerrar-fuera>
             @click.self="cerrarModalTransportadora">
             <div class="bg-white w-full sm:max-w-md sm:rounded-xl rounded-t-2xl shadow-xl overflow-hidden max-h-[92vh] flex flex-col">
                 <div class="px-4 py-2.5 bg-primary-600 flex items-center justify-between flex-shrink-0">

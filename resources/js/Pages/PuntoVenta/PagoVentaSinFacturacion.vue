@@ -471,15 +471,34 @@ onUnmounted(() => {
                             <span class="text-[10px] font-light">Bs</span>
                         </div>
 
-                        <button 
-                            @click="abrirModalVolver" 
-                            :disabled="procesando || clicProcesado"
-                            class="flex items-center gap-1.5 px-3 py-1.5 bg-white/20 hover:bg-white/30 rounded-md text-xs transition flex-shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
-                        >
-                            <i class="fas fa-arrow-left text-[10px]"></i>
-                            <span class="hidden xs:inline">Volver a la venta</span>
-                            <span class="xs:hidden">Volver</span>
-                        </button>
+                        <!-- BOTONES -->
+                        <div class="flex items-center gap-2 flex-shrink-0">
+                            <button 
+                                @click="abrirModalVolver" 
+                                :disabled="procesando || clicProcesado"
+                                class="px-3 py-1.5 bg-red-500 hover:bg-red-600 text-white rounded-md text-xs font-medium transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 shadow-sm"
+                            >
+                                <i class="fas fa-arrow-left text-[10px]"></i>
+                                <span class="hidden xs:inline">Volver a la venta</span>
+                                <span class="xs:hidden">Volver</span>
+                            </button>
+
+                            <button 
+                                @click="procesarPago" 
+                                :disabled="botonDeshabilitado"
+                                class="px-4 py-1.5 rounded-md text-xs font-medium transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 min-w-[140px] shadow-sm text-white"
+                                :class="{ 
+                                    'bg-green-600 hover:bg-green-700': pagoCorrecto && clienteCompradorSeleccionado && faltanIdentificadores === 0 && !procesando && !clicProcesado,
+                                    'bg-gray-400 hover:bg-gray-400': botonDeshabilitado && !procesando && !clicProcesado,
+                                    'bg-green-600 hover:bg-green-700': !botonDeshabilitado
+                                }"
+                            >
+                                <i v-if="procesando || clicProcesado" class="fas fa-spinner fa-spin text-[10px]"></i>
+                                <i v-else-if="pagoCorrecto && clienteCompradorSeleccionado && faltanIdentificadores === 0" class="fas fa-check text-[10px]"></i>
+                                <i v-else class="fas fa-lock text-[10px]"></i>
+                                {{ textoBoton }}
+                            </button>
+                        </div>
                     </div>
                 </div>
 
@@ -763,32 +782,6 @@ onUnmounted(() => {
                             <i class="fas fa-check-circle"></i>
                             <span>✅ Todo listo para completar la venta.</span>
                         </div>
-                    </div>
-
-                    <!-- BOTONES -->
-                    <div class="px-4 py-3 bg-gray-50 border-t flex flex-col sm:flex-row justify-end gap-2">
-                        <button 
-                            @click="abrirModalVolver" 
-                            :disabled="procesando || clicProcesado"
-                            class="px-3 py-1.5 border border-gray-300 rounded-md text-xs text-gray-600 hover:bg-gray-100 transition order-2 sm:order-1 disabled:opacity-50 disabled:cursor-not-allowed"
-                        >
-                            Cancelar
-                        </button>
-                        <button 
-                            @click="procesarPago" 
-                            :disabled="botonDeshabilitado"
-                            class="px-4 py-1.5 bg-primary-600 text-white rounded-md text-xs font-medium hover:bg-primary-700 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 order-1 sm:order-2 min-w-[140px]"
-                            :class="{ 
-                                'bg-green-600 hover:bg-green-700': pagoCorrecto && clienteCompradorSeleccionado && faltanIdentificadores === 0 && !procesando && !clicProcesado,
-                                'bg-gray-400 hover:bg-gray-400': botonDeshabilitado && !procesando && !clicProcesado,
-                                'bg-primary-600 hover:bg-primary-700': !botonDeshabilitado && !pagoCorrecto
-                            }"
-                        >
-                            <i v-if="procesando || clicProcesado" class="fas fa-spinner fa-spin text-[10px]"></i>
-                            <i v-else-if="pagoCorrecto && clienteCompradorSeleccionado && faltanIdentificadores === 0" class="fas fa-check text-[10px]"></i>
-                            <i v-else class="fas fa-lock text-[10px]"></i>
-                            {{ textoBoton }}
-                        </button>
                     </div>
 
                     <!-- MENSAJE DE ESTADO -->

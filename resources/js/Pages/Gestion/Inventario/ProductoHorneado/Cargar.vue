@@ -99,6 +99,7 @@ const tipoBadge = (tipo) => {
         VENTA: 'bg-red-100 text-red-700',
         AJUSTE: 'bg-amber-100 text-amber-700',
         MERMA: 'bg-gray-200 text-gray-700',
+        REINICIO_DIA: 'bg-blue-100 text-blue-700', // 🔥 NUEVO
     }
     return map[tipo] || 'bg-gray-100 text-gray-700'
 }
@@ -113,11 +114,13 @@ const tipoBadge = (tipo) => {
                         <div class="w-8 h-8 bg-primary-100 rounded-lg flex items-center justify-center">
                             <i class="fas fa-plus-circle text-primary-600 text-sm"></i>
                         </div>
+                        
                         <div>
                             <h1 class="text-base sm:text-lg font-bold text-gray-800">Cargar horneados</h1>
                             <p class="text-[10px] sm:text-xs text-gray-500">Suma cantidades al stock de productos cocidos</p>
                         </div>
                     </div>
+                    
                     <div class="flex gap-2 w-full sm:w-auto">
                         <button
                             @click="refrescar"
@@ -136,7 +139,10 @@ const tipoBadge = (tipo) => {
                         </Link>
                     </div>
                 </div>
-
+                <div class="mb-3 bg-blue-50 border border-blue-200 rounded-lg p-2 text-[10px] text-blue-800 flex items-center gap-2">
+                    <i class="fas fa-info-circle"></i>
+                    <span>El stock de horneados se reinicia automáticamente cada día. Carga los horneados frescos al inicio de tu turno.</span>
+                </div>
                 <div class="bg-white rounded-lg shadow-sm p-3 mb-3">
                     <h2 class="text-xs font-semibold text-gray-700 mb-2">Nuevo horneado</h2>
                     <div class="grid grid-cols-1 md:grid-cols-3 gap-2">

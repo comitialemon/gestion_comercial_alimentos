@@ -293,6 +293,7 @@ const abrirPersonalizacionProducto = async () => {
 }
 
 const agregarProductoDefault = async () => {
+    validarCantidad()
     if (cantidad.value < 1) {
         toast?.warning('Cantidad inválida', 'La cantidad debe ser al menos 1')
         return
@@ -357,6 +358,7 @@ const agregarProductosPersonalizados = async (personalizaciones) => {
 }
 
 const agregarProductoSimpleAlCarrito = async () => {
+    validarCantidad()
     if (cantidad.value < 1) {
         toast?.warning('Cantidad inválida', 'La cantidad debe ser al menos 1')
         return
@@ -518,7 +520,7 @@ onMounted(() => cargarCarrito())
                             <input 
                                 type="number" 
                                 v-model.number="cantidad" 
-                                @input="validarCantidad"
+                                @change="validarCantidad"
                                 min="1" 
                                 class="w-14 text-center text-lg font-bold border rounded-lg py-1 focus:border-primary-400 focus:outline-none"
                                 style="appearance: textfield; -moz-appearance: textfield;"

@@ -59,3 +59,15 @@ Schedule::command('precios:aplicar-vigencias')
     ->onFailure(function () {
         \Log::error('❌ Aplicación de vigencias de precios falló');
     });
+// ============================================================
+// 🔄 REINICIO DIARIO DE PRODUCTOS HORNEADOS (02:00)
+// ============================================================
+Schedule::command('horneados:reiniciar-dia')
+    ->dailyAt('02:00')
+    ->timezone('America/La_Paz')
+    ->onSuccess(function () {
+        \Log::info('✅ Reinicio diario de horneados completado');
+    })
+    ->onFailure(function () {
+        \Log::error('❌ Reinicio diario de horneados falló');
+    });

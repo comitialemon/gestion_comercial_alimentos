@@ -6,6 +6,9 @@ import { Ziggy } from './ziggy'
 import { createPinia } from 'pinia'
 import axios from 'axios'
 
+// 🔥 IMPORTAR LA DIRECTIVA
+import noCerrarFuera from './directives/noCerrarFuera'
+
 // 🔥 CONFIGURAR AXIOS (colocar ANTES de createInertiaApp)
 const actualizarTokenCSRF = () => {
     const token = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content')
@@ -59,6 +62,9 @@ createInertiaApp({
       .use(plugin)
       .use(ZiggyVue, Ziggy)
       .use(pinia)
+
+    // 🔥 REGISTRAR LA DIRECTIVA GLOBAL
+    app.directive('no-cerrar-fuera', noCerrarFuera)
 
     app.config.globalProperties.$inertia?.on('navigate', () => {
         actualizarTokenCSRF()

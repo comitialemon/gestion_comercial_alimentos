@@ -212,7 +212,19 @@ const intentarNuevoPedido = () => {
 const cerrarModalNoPuedePedir = () => { modalNoPuedePedirVisible.value = false }
 const cerrarModalPedidoPendiente = () => { modalPedidoPendienteVisible.value = false }
 const cerrarModalLimitePendientes = () => { modalLimitePendientesVisible.value = false }
+// 🔥 ESTADO PARA ACTUALIZAR
+const actualizandoPedidos = ref(false)
 
+const actualizarPedidos = () => {
+    if (actualizandoPedidos.value) return
+    router.reload({
+        only: ['pedidos', 'cantidadPendientes', 'alcanzoLimitePendientes', 'tienePedidoEsperandoPago', 'pedidoEsperandoPago'],
+        onStart: () => { actualizandoPedidos.value = true },
+        onFinish: () => { actualizandoPedidos.value = false },
+        onSuccess: () => toast?.success('Actualizado', 'Pedidos refrescados correctamente'),
+        onError: () => toast?.error('Error', 'No se pudieron actualizar los pedidos'),
+    })
+}
 const verDetalle = async (pedido) => {
     pedidoSeleccionado.value = pedido
     mostrarModal.value = true
@@ -367,6 +379,17 @@ onUnmounted(() => {
                             <i :class="alcanzoLimitePendientes ? 'fas fa-lock text-[10px]' : 'fas fa-plus text-[10px]'"></i>
                             {{ alcanzoLimitePendientes ? 'Límite alcanzado' : 'Nuevo Pedido' }}
                         </button>
+
+                        <!-- 🔥 NUEVO BOTÓN ACTUALIZAR -->
+                        <button
+                            @click="actualizarPedidos"
+                            :disabled="actualizandoPedidos"
+                            class="bg-white hover:bg-gray-50 border border-gray-200 text-gray-700 px-3 py-1.5 rounded-md text-xs font-medium transition flex items-center gap-1.5 shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
+                        >
+                            <i class="fas fa-sync-alt text-[10px]" :class="{ 'fa-spin': actualizandoPedidos }"></i>
+                            {{ actualizandoPedidos ? 'Actualizando...' : 'Actualizar' }}
+                        </button>
+
                         <button @click="router.visit('/operacion/pedidos/clientes-mayoristas/pedidos-clientes/mis-reclamos')" class="bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 px-3 py-1.5 rounded-md text-xs font-medium transition flex items-center gap-1.5">
                             <i class="fas fa-exclamation-circle text-[10px]"></i> Mis Reclamos
                         </button>
@@ -468,7 +491,7 @@ onUnmounted(() => {
                             </div>
 
                             <div class="flex items-center gap-1.5 flex-shrink-0 flex-wrap">
-                                <button v-if="pedido.EstadoPedido === 'En Distribución' || pedido.EstadoPedido === 'En Transportadora'" @click="marcarRecibido(pedido)" class="px-2.5 py-1 text-[10px] bg-emerald-500 hover:bg-emerald-600 text-white rounded-md transition flex items-center gap-1 shadow-sm font-medium">
+                                <button v-if="pedido.EstadoPedido === 'En Transportadora'" @click="marcarRecibido(pedido)" class="px-2.5 py-1 text-[10px] bg-emerald-500 hover:bg-emerald-600 text-white rounded-md transition flex items-center gap-1 shadow-sm font-medium">
                                     <i class="fas fa-check-double text-[9px]"></i> Recibido
                                 </button>
 

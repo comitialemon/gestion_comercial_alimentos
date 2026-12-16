@@ -11,7 +11,11 @@ use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xls;
+use PhpOffice\PhpSpreadsheet\Style\Alignment;
+use PhpOffice\PhpSpreadsheet\Style\Border;
+use PhpOffice\PhpSpreadsheet\Style\Fill;
 class LiquidacionVendedorController extends Controller
 {
     /**
@@ -1495,5 +1499,497 @@ class LiquidacionVendedorController extends Controller
     public function reimprimir($id)
     {
         return $this->pdf($id);
+    }
+    /**
+     * Convierte texto a ISO-8859-1 para Excel
+     */
+    private function toExcelString($texto)
+    {
+        if (empty($texto)) {
+            return '';
+        }
+        return mb_convert_encoding($texto, 'ISO-8859-1', 'UTF-8');
+    }
+
+    /**
+     * Informe Excel: Liquidaciones por Sucursal y Fecha
+     * Muestra todos los vendedores de la sucursal para una fecha determinada
+     * con el detalle de cada liquidación y un resumen consolidado por tipo de pago
+     */
+    /**
+    * Mostrar vista del informe Excel de liquidaciones por sucursal
+    */
+    public function indexInformeExcel()
+    {
+        $clienteId = session('cliente_id');
+        $sucursalId = session('cliente_sucursal_id');
+        $tipoOperador = session('tipo_operador') ?? 0;
+
+        // Obtener todas las sucursales del cliente
+        $sucursales = DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('todos_cliente_sucursal')
+            ->where('IdCliente', $clienteId)
+            ->orderBy('Nombre')
+            ->get(['IdClienteSucursal as id', 'Nombre as nombre']);
+
+        return Inertia::render(
+            'Gestion/Impuestos/LiquidacionVendedor/InformeExcelTodosVendedoresLiquidacion',
+            [
+                'sucursales' => $sucursales,
+                'sucursalSeleccionada' => $sucursalId,
+                'fecha' => now()->format('Y-m-d'),
+                'tipoOperador' => $tipoOperador,
+            ]
+        );
+    }
+    /**
+     * Verifica si hay liquidaciones para una sucursal y fecha
+     * Devuelve JSON con el conteo y datos básicos
+     */
+    public function verificarLiquidacionesSucursal(Request $request)
+    {
+        $request->validate([
+            'fecha' => 'required|date_format:Y-m-d',
+        ]);
+
+        $clienteId    = session('cliente_id');
+        $tipoOperador = session('tipo_operador') ?? 0;
+        $sucursalId   = ($tipoOperador === 11)
+            ? session('cliente_sucursal_id')
+            : ($request->sucursal ?? session('cliente_sucursal_id'));
+
+        $fechaInput = $request->fecha;
+
+        $fechaObj = DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('todos_fecha')
+            ->whereDate('Fecha', $fechaInput)
+            ->first();
+
+        if (!$fechaObj) {
+            return response()->json([
+                'success' => false,
+                'message' => 'No existe la fecha en el sistema: ' . $fechaInput,
+                'total'   => 0,
+            ]);
+        }
+
+        $total = DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('impuestos_ventas_liquidacion_vendedor')
+            ->where('iDcliente', $clienteId)
+            ->where('iDsucursal', $sucursalId)
+            ->where('IdFecha', $fechaObj->IdFecha)
+            ->where('ActivoInactivo', 1)
+            ->count();
+
+        return response()->json([
+            'success'    => true,
+            'total'      => $total,
+            'fecha'      => $fechaObj->Fecha,
+            'hay_datos'  => $total > 0,
+        ]);
+    }
+    public function exportarLiquidacionesSucursalExcel(Request $request)
+    {
+        set_time_limit(0);
+
+        $request->validate([
+            'fecha' => 'required|date_format:Y-m-d',
+        ]);
+
+        $clienteId  = session('cliente_id');
+        $tipoOperador = session('tipo_operador') ?? 0;
+        $sucursalId = ($tipoOperador === 11)
+            ? session('cliente_sucursal_id')
+            : ($request->sucursal ?? session('cliente_sucursal_id'));
+
+        $fechaInput = $request->fecha;
+
+        // =============================================
+        // RESOLVER IdFecha
+        // =============================================
+        $fechaObj = DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('todos_fecha')
+            ->whereDate('Fecha', $fechaInput)
+            ->first();
+
+        if (!$fechaObj) {
+            return response()->json([
+                'error' => 'No existe la fecha en el sistema: ' . $fechaInput
+            ], 404);
+        }
+
+        $fechaId         = $fechaObj->IdFecha;
+        $fechaStr        = $fechaObj->Fecha;
+        $fechaFormateada = date('d/m/Y', strtotime($fechaStr));
+
+        // =============================================
+        // DATOS DE CABECERA
+        // =============================================
+        $empresa = DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('todos_cliente')
+            ->where('IdCliente', $clienteId)
+            ->first(['Nombre', 'NIT', 'Direccion', 'Fono']);
+
+        $sucursal = DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('todos_cliente_sucursal')
+            ->where('IdClienteSucursal', $sucursalId)
+            ->first(['Nombre']);
+
+        // =============================================
+        // LIQUIDACIONES DE LA SUCURSAL PARA ESA FECHA
+        // =============================================
+        $liquidaciones = DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('impuestos_ventas_liquidacion_vendedor as lv')
+            ->join('todos_operador as o', 'lv.iDoperadorVendedor', '=', 'o.IdOperador')
+            ->join('todos_identificador as i', 'o.IdIdentificador', '=', 'i.IdIdentificador')
+            ->leftJoin('conta_diario as d', 'lv.IdDiario', '=', 'd.IdDiario')
+            ->where('lv.iDcliente', $clienteId)
+            ->where('lv.iDsucursal', $sucursalId)
+            ->where('lv.IdFecha', $fechaId)
+            ->where('lv.ActivoInactivo', 1)
+            ->select(
+                'lv.iDLiquidacionVendedor',
+                'lv.IdDiario',
+                'lv.vEntas',
+                'lv.vEntasConfirma',
+                'lv.dIfVendedor',
+                'lv.dIfVendedorConfirma',
+                'i.Nombre as nombre_vendedor',
+                'i.CI_NIT as ci_nit_vendedor',
+                'd.NumeroDiario'
+            )
+            ->orderBy('i.Nombre')
+            ->get();
+
+        if ($liquidaciones->isEmpty()) {
+            return response()->json([
+                'error' => 'No hay liquidaciones para la fecha seleccionada'
+            ], 404);
+        }
+
+        // =============================================
+        // DETALLES DE CADA LIQUIDACIÓN (CONCEPTOS)
+        // =============================================
+        $liquidacionIds = $liquidaciones->pluck('iDLiquidacionVendedor')->toArray();
+
+        $detallesRaw = DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('impuestos_ventas_liquidacion_vendedor_detalle as det')
+            ->join('impuestos_ventas_liquidacion_concepto as c', 'det.IdConceptoLiquidacion', '=', 'c.IdConceptoLiquidacion')
+            ->whereIn('det.iDLiquidacionVendedor', $liquidacionIds)
+            ->select(
+                'det.iDLiquidacionVendedor',
+                'det.IdConceptoLiquidacion',
+                'c.Concepto',
+                'det.monto_sistema',
+                'det.monto_confirmacion'
+            )
+            ->orderBy('c.Concepto')
+            ->get();
+
+        // Agrupar detalles por liquidación y por concepto
+        $detallesPorLiquidacion = [];
+        $resumenPorConcepto     = [];
+        $conceptosUnicos        = [];
+
+        foreach ($detallesRaw as $det) {
+            $detallesPorLiquidacion[$det->iDLiquidacionVendedor][] = $det;
+
+            $conceptoId = $det->IdConceptoLiquidacion;
+            $conceptosUnicos[$conceptoId] = $det->Concepto;
+
+            if (!isset($resumenPorConcepto[$conceptoId])) {
+                $resumenPorConcepto[$conceptoId] = [
+                    'concepto'           => $det->Concepto,
+                    'monto_sistema'      => 0,
+                    'monto_confirmacion' => 0,
+                ];
+            }
+
+            $resumenPorConcepto[$conceptoId]['monto_sistema']      += (float) $det->monto_sistema;
+            $resumenPorConcepto[$conceptoId]['monto_confirmacion'] += (float) $det->monto_confirmacion;
+        }
+
+        // Ordenar conceptos alfabéticamente
+        uasort($conceptosUnicos, function ($a, $b) {
+            return strcmp($a, $b);
+        });
+        uasort($resumenPorConcepto, function ($a, $b) {
+            return strcmp($a['concepto'], $b['concepto']);
+        });
+
+        // =============================================
+        // CREAR EXCEL
+        // =============================================
+        $spreadsheet = new Spreadsheet();
+        $worksheet   = $spreadsheet->getActiveSheet();
+        $worksheet->setTitle('Liquidaciones');
+
+        // =============================================
+        // CABECERA
+        // =============================================
+        $worksheet->setCellValue('A1', $this->toExcelString('Liquidaciones por Sucursal - Por Fecha'));
+        $worksheet->setCellValue('A2', $this->toExcelString('(Expresado en Bolivianos)'));
+        $worksheet->setCellValue('A3', $this->toExcelString('Nombre o Razon Social : ' . ($empresa->Nombre ?? '')));
+        $worksheet->setCellValue('A4', $this->toExcelString('Sucursal : ' . ($sucursal->Nombre ?? '')));
+        $worksheet->setCellValue('A5', $this->toExcelString('Fecha : ' . $fechaFormateada));
+
+        $worksheet->mergeCells('A1:H1');
+        $worksheet->mergeCells('A2:H2');
+        $worksheet->mergeCells('A3:H3');
+        $worksheet->mergeCells('A4:H4');
+        $worksheet->mergeCells('A5:H5');
+
+        $titleStyle = [
+            'font' => ['bold' => true, 'size' => 15],
+            'alignment' => [
+                'horizontal' => Alignment::HORIZONTAL_CENTER,
+                'vertical'   => Alignment::VERTICAL_CENTER,
+            ],
+        ];
+        $worksheet->getStyle('A1')->applyFromArray($titleStyle);
+        $worksheet->getStyle('A2')->applyFromArray([
+            'font' => ['bold' => true, 'size' => 8],
+            'alignment' => ['horizontal' => Alignment::HORIZONTAL_CENTER],
+        ]);
+
+        $headerStyle = [
+            'font' => ['bold' => true],
+            'alignment' => [
+                'horizontal' => Alignment::HORIZONTAL_CENTER,
+                'vertical'   => Alignment::VERTICAL_CENTER,
+            ],
+            'borders' => [
+                'allBorders' => ['borderStyle' => Border::BORDER_THIN],
+            ],
+            'fill' => [
+                'fillType' => Fill::FILL_SOLID,
+                'startColor' => ['rgb' => 'D9E1F2'],
+            ],
+        ];
+
+        $totalStyle = [
+            'font' => ['bold' => true],
+            'borders' => [
+                'allBorders' => ['borderStyle' => Border::BORDER_THIN],
+            ],
+            'fill' => [
+                'fillType' => Fill::FILL_SOLID,
+                'startColor' => ['rgb' => 'FFF2CC'],
+            ],
+        ];
+
+        // =============================================
+        // SECCIÓN 1: RESUMEN POR VENDEDOR Y TIPO DE PAGO
+        // =============================================
+        $fila = 7;
+
+        $worksheet->setCellValue('A' . $fila, $this->toExcelString('RESUMEN POR VENDEDOR Y TIPO DE PAGO'));
+        $worksheet->mergeCells('A' . $fila . ':F' . $fila);
+        $worksheet->getStyle('A' . $fila)->applyFromArray([
+            'font' => ['bold' => true, 'size' => 11],
+            'alignment' => ['horizontal' => Alignment::HORIZONTAL_LEFT],
+        ]);
+        $fila++;
+
+        // Cabecera: Vendedor | N° Diario | [conceptos...] | Total | Diferencia
+        $worksheet->setCellValue('A' . $fila, $this->toExcelString('Vendedor'));
+        $worksheet->setCellValue('B' . $fila, $this->toExcelString('N Diario'));
+
+        $col = 'C';
+        foreach ($conceptosUnicos as $conceptoId => $nombreConcepto) {
+            $worksheet->setCellValue($col . $fila, $this->toExcelString($nombreConcepto));
+            $col++;
+        }
+
+        $colTotal = $col;
+        $worksheet->setCellValue($colTotal . $fila, $this->toExcelString('Total'));
+        $colDif = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex(
+            \PhpOffice\PhpSpreadsheet\Cell\Coordinate::columnIndexFromString($colTotal) + 1
+        );
+        $worksheet->setCellValue($colDif . $fila, $this->toExcelString('Diferencia'));
+
+        $ultimaCol = $colDif;
+        $worksheet->getStyle('A' . $fila . ':' . $ultimaCol . $fila)->applyFromArray($headerStyle);
+        $fila++;
+
+        // Construir matriz vendedor × concepto (agrupando por vendedor, puede haber varias liquidaciones)
+        $matrizVendedor = [];
+        foreach ($liquidaciones as $liq) {
+            $vendedorKey = $liq->nombre_vendedor;
+
+            if (!isset($matrizVendedor[$vendedorKey])) {
+                $matrizVendedor[$vendedorKey] = [
+                    'vendedor'    => $liq->nombre_vendedor,
+                    'numerosDiario' => [],
+                    'conceptos'   => [],
+                    'total'       => 0,
+                    'diferencia'  => 0,
+                ];
+            }
+
+            // Acumular número de diario (si hay varios, se concatenan con coma)
+            if ($liq->NumeroDiario) {
+                $matrizVendedor[$vendedorKey]['numerosDiario'][] = $liq->NumeroDiario;
+            }
+
+            if (isset($detallesPorLiquidacion[$liq->iDLiquidacionVendedor])) {
+                foreach ($detallesPorLiquidacion[$liq->iDLiquidacionVendedor] as $det) {
+                    $conceptoId = $det->IdConceptoLiquidacion;
+                    if (!isset($matrizVendedor[$vendedorKey]['conceptos'][$conceptoId])) {
+                        $matrizVendedor[$vendedorKey]['conceptos'][$conceptoId] = 0;
+                    }
+                    $matrizVendedor[$vendedorKey]['conceptos'][$conceptoId] += (float) $det->monto_confirmacion;
+                    $matrizVendedor[$vendedorKey]['total'] += (float) $det->monto_confirmacion;
+                }
+            }
+
+            $matrizVendedor[$vendedorKey]['diferencia'] += (float) $liq->dIfVendedorConfirma;
+        }
+
+        // Totales por columna
+        $totalesPorConcepto = [];
+        foreach ($conceptosUnicos as $conceptoId => $nombreConcepto) {
+            $totalesPorConcepto[$conceptoId] = 0;
+        }
+        $totalMatrizGeneral = 0;
+        $totalMatrizDif     = 0;
+
+        foreach ($matrizVendedor as $data) {
+            $worksheet->setCellValue('A' . $fila, $this->toExcelString($data['vendedor']));
+
+            // N° Diario(s)
+            $diariosTexto = implode(', ', array_unique($data['numerosDiario']));
+            $worksheet->setCellValue('B' . $fila, $this->toExcelString($diariosTexto));
+
+            $col = 'C';
+            foreach ($conceptosUnicos as $conceptoId => $nombreConcepto) {
+                $monto = $data['conceptos'][$conceptoId] ?? 0;
+                $worksheet->setCellValue($col . $fila, $monto);
+                $worksheet->getStyle($col . $fila)
+                    ->getNumberFormat()->setFormatCode('#,##0.00');
+                $totalesPorConcepto[$conceptoId] += $monto;
+                $col++;
+            }
+
+            $worksheet->setCellValue($colTotal . $fila, $data['total']);
+            $worksheet->getStyle($colTotal . $fila)
+                ->getNumberFormat()->setFormatCode('#,##0.00');
+
+            $worksheet->setCellValue($colDif . $fila, $data['diferencia']);
+            $worksheet->getStyle($colDif . $fila)
+                ->getNumberFormat()->setFormatCode('#,##0.00');
+
+            $worksheet->getStyle('A' . $fila . ':' . $ultimaCol . $fila)->applyFromArray([
+                'borders' => ['allBorders' => ['borderStyle' => Border::BORDER_THIN]],
+            ]);
+
+            $totalMatrizGeneral += $data['total'];
+            $totalMatrizDif     += $data['diferencia'];
+            $fila++;
+        }
+
+        // Fila TOTAL
+        $worksheet->setCellValue('A' . $fila, $this->toExcelString('TOTAL'));
+        $col = 'C';
+        foreach ($conceptosUnicos as $conceptoId => $nombreConcepto) {
+            $worksheet->setCellValue($col . $fila, $totalesPorConcepto[$conceptoId]);
+            $worksheet->getStyle($col . $fila)
+                ->getNumberFormat()->setFormatCode('#,##0.00');
+            $col++;
+        }
+        $worksheet->setCellValue($colTotal . $fila, $totalMatrizGeneral);
+        $worksheet->getStyle($colTotal . $fila)
+            ->getNumberFormat()->setFormatCode('#,##0.00');
+        $worksheet->setCellValue($colDif . $fila, $totalMatrizDif);
+        $worksheet->getStyle($colDif . $fila)
+            ->getNumberFormat()->setFormatCode('#,##0.00');
+
+        $worksheet->getStyle('A' . $fila . ':' . $ultimaCol . $fila)->applyFromArray($totalStyle);
+
+        $fila += 2;
+
+    // =============================================
+    // SECCIÓN 2: RESUMEN CONSOLIDADO POR TIPO DE PAGO
+    // =============================================
+    $worksheet->setCellValue('A' . $fila, $this->toExcelString('RESUMEN CONSOLIDADO POR TIPO DE PAGO'));
+    $worksheet->mergeCells('A' . $fila . ':B' . $fila);
+    $worksheet->getStyle('A' . $fila)->applyFromArray([
+        'font' => ['bold' => true, 'size' => 11],
+        'alignment' => ['horizontal' => Alignment::HORIZONTAL_LEFT],
+    ]);
+    $fila++;
+
+    // Solo 2 columnas: Concepto | Monto Venta
+    $worksheet->setCellValue('A' . $fila, $this->toExcelString('Concepto'));
+    $worksheet->setCellValue('B' . $fila, $this->toExcelString('Monto Venta'));
+
+    $worksheet->getStyle('A' . $fila . ':B' . $fila)->applyFromArray($headerStyle);
+    $fila++;
+
+    $totalMontoVenta = 0;
+
+    foreach ($resumenPorConcepto as $conceptoId => $data) {
+        // 🔥 Usamos monto_confirmacion como "Monto Venta" (el que realmente se cobró)
+        $montoVenta = (float) $data['monto_confirmacion'];
+
+        $worksheet->setCellValue('A' . $fila, $this->toExcelString($data['concepto']));
+        $worksheet->setCellValue('B' . $fila, $montoVenta);
+
+        $worksheet->getStyle('B' . $fila)
+            ->getNumberFormat()->setFormatCode('#,##0.00');
+
+        $worksheet->getStyle('A' . $fila . ':B' . $fila)->applyFromArray([
+            'borders' => ['allBorders' => ['borderStyle' => Border::BORDER_THIN]],
+        ]);
+
+        $totalMontoVenta += $montoVenta;
+        $fila++;
+    }
+
+    // Fila TOTAL
+    $worksheet->setCellValue('A' . $fila, $this->toExcelString('TOTAL VENTA'));
+    $worksheet->setCellValue('B' . $fila, $totalMontoVenta);
+    $worksheet->getStyle('B' . $fila)
+        ->getNumberFormat()->setFormatCode('#,##0.00');
+    $worksheet->getStyle('A' . $fila . ':B' . $fila)->applyFromArray($totalStyle);
+
+        // =============================================
+        // AJUSTES DE COLUMNAS Y PÁGINA
+        // =============================================
+        $worksheet->getColumnDimension('A')->setWidth(30);
+        $worksheet->getColumnDimension('B')->setWidth(14);
+
+        $colIndex = 3; // C
+        foreach ($conceptosUnicos as $conceptoId => $nombreConcepto) {
+            $colLetter = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($colIndex);
+            $worksheet->getColumnDimension($colLetter)->setWidth(16);
+            $colIndex++;
+        }
+        $colLetterTotal = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($colIndex);
+        $worksheet->getColumnDimension($colLetterTotal)->setWidth(16);
+        $colLetterDif = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($colIndex + 1);
+        $worksheet->getColumnDimension($colLetterDif)->setWidth(16);
+
+        $worksheet->getPageSetup()->setPrintArea('A1:' . $ultimaCol . $fila);
+        $worksheet->getPageMargins()->setTop(0.3);
+        $worksheet->getPageMargins()->setRight(0.3);
+        $worksheet->getPageMargins()->setLeft(0.3);
+        $worksheet->getPageMargins()->setBottom(0.3);
+        $worksheet->getPageSetup()->setFitToPage(false);
+        $worksheet->getPageSetup()->setScale(70);
+        $worksheet->getPageSetup()->setRowsToRepeatAtTopByStartAndEnd(1, 7);
+
+        // =============================================
+        // DESCARGAR
+        // =============================================
+        $nombreArchivo = 'Liquidaciones_Sucursal_' . date('Ymd_His', strtotime($fechaStr)) . '.xls';
+
+        header('Content-Type: application/vnd.ms-excel');
+        header('Content-Disposition: attachment;filename="' . $nombreArchivo . '"');
+        header('Cache-Control: max-age=0');
+
+        $writer = new Xls($spreadsheet);
+        $writer->save('php://output');
+        exit();
     }
 }
