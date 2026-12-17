@@ -3,6 +3,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Gestion\Todos\Turno;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
@@ -41,7 +42,7 @@ class ContextoController extends Controller
                 'sucursal_id' => session('cliente_sucursal_id'),
             ],
             'isSuper' => (int) session('operador_tipo_id') === 1,
-            'dominioEmpresaId' => $dominioEmpresaId,  // 👈 opcional, por si el front lo usa
+            'dominioEmpresaId' => $dominioEmpresaId,
         ]);
     }
 
@@ -63,19 +64,51 @@ class ContextoController extends Controller
 
         return response()->json($sucursales);
     }
+
+    /**
+     * 🔥 NUEVO: Turnos activos de una sucursal.
+     * Devuelve los turnos + cuál se sugiere según la hora actual.
+     */
+    public function turnos(Request $request, $empresaId, $sucursalId)
+    {
+        $idCliente  = (int) $empresaId;
+        $idSucursal = (int) $sucursalId;
+
+        $turnos = Turno::activosDeSucursal($idCliente, $idSucursal)
+            ->map(function ($t) {
+                return [
+                    'id'          => (int) $t->IdTurno,
+                    'nombre'      => $t->Nombre,
+                    'hora_inicio' => $t->HoraInicio,
+                    'hora_fin'    => $t->HoraFin,
+                    'etiqueta'    => $t->nombre_con_horario,
+                ];
+            })
+            ->values();
+
+        // Sugerir turno por hora actual
+        $sugerido = Turno::sugeridoPorHora($idCliente, $idSucursal);
+
+        return response()->json([
+            'usa_turnos'      => $turnos->isNotEmpty(),
+            'turnos'          => $turnos,
+            'turno_sugerido'  => $sugerido ? (int) $sugerido->IdTurno : null,
+        ]);
+    }
+
     public function store(Request $request)
     {
         // 🔥 RECIBIR DATOS DE FORM DATA O JSON
-        $empresaId = $request->input('empresa_id');
+        $empresaId  = $request->input('empresa_id');
         $sucursalId = $request->input('sucursal_id');
-        
+
         if (!$empresaId || !$sucursalId) {
             return response()->json(['error' => 'Faltan datos'], 422);
         }
-        
+
         $data = [
-            'empresa_id' => $empresaId,
-            'sucursal_id' => $sucursalId
+            'empresa_id'  => $empresaId,
+            'sucursal_id' => $sucursalId,
         ];
 
         $operadorId = (int) $request->session()->get('operador_id');
@@ -100,6 +133,52 @@ class ContextoController extends Controller
             ->select('IdClienteSucursal','Nombre','NumeroSucursal', 'facturacion_habilitada')
             ->first();
 
+        // ====================================================
+        // 🔥 TURNO: validar y guardar en sesión (si aplica)
+        // ====================================================
+        $idCliente  = (int) $empresa?->IdCliente;
+        $idSucursal = (int) $sucursal?->IdClienteSucursal;
+
+        $usaTurnos = Turno::sucursalUsaTurnos($idCliente, $idSucursal);
+
+        if ($usaTurnos) {
+            $turnoId = $request->input('turno_id');
+
+            if (!$turnoId) {
+                return response()->json([
+                    'error' => 'Esta sucursal requiere seleccionar un turno.'
+                ], 422);
+            }
+
+            // Validar que el turno pertenezca a esta sucursal y esté activo
+            $turno = Turno::deSucursal($idCliente, $idSucursal)
+                ->activo()
+                ->where('IdTurno', (int) $turnoId)
+                ->first();
+
+            if (!$turno) {
+                return response()->json([
+                    'error' => 'El turno seleccionado no es válido para esta sucursal.'
+                ], 422);
+            }
+
+            session([
+                'turno_id'     => (int) $turno->IdTurno,
+                'turno_nombre' => $turno->Nombre,
+                'turno_hora_inicio' => $turno->HoraInicio,
+                'turno_hora_fin'    => $turno->HoraFin,
+            ]);
+        } else {
+            // Sucursal sin turnos → limpiar por si venía de una con turno
+            session()->forget([
+                'turno_id', 'turno_nombre',
+                'turno_hora_inicio', 'turno_hora_fin',
+            ]);
+        }
+
+        // ====================================================
+        // Guardar contexto (empresa/sucursal) en sesión
+        // ====================================================
         session([
             'cliente_id'             => (int)$empresa?->IdCliente,
             'cliente_nombre'         => $empresa?->Nombre,
@@ -145,9 +224,9 @@ class ContextoController extends Controller
                     'ambiente_facturacion'    => $empresaFact?->ambiente,
                     'modalidad_facturacion'   => $empresaFact?->modalidad,
                 ]);
-                
+
                 session()->forget(['punto_venta_id', 'punto_venta_codigo', 'punto_venta_nombre']);
-                
+
                 return response()->json([
                     'success' => true,
                     'redirect' => route('contexto.pdv.index')
@@ -163,7 +242,7 @@ class ContextoController extends Controller
         }
 
         session()->forget(['empresa_id_facturacion', 'sucursal_id_facturacion', 'punto_venta_id', 'punto_venta_codigo', 'punto_venta_nombre']);
-        
+
         return response()->json([
             'success' => true,
             'redirect' => route('oficial.index')

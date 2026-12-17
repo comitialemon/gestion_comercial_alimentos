@@ -184,6 +184,7 @@ class NuevaVentaTactilController extends Controller
                 'Entrega' => 0,
                 'LiquidadoVendedor' => 0,
                 'Observacion' => '',
+                'IdTurno' => session('turno_id'),  // 🔥 NUEVO
             ]);
 
         session([

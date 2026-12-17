@@ -27,6 +27,7 @@ class Venta extends Model
         "IdOperadorIngresa",
         "IdCliente",
         "IdClienteSucursal",
+        "IdTurno",                    // 🔥 NUEVO
         "FechaUltimaActualizcion",
         "IdOperadorActualiza",
         "Entrega",
@@ -38,8 +39,22 @@ class Venta extends Model
         "Observacion",
     ];
 
+    // ==================== RELACIONES ====================
+
     public function detalles()
     {
         return $this->hasMany(VentaDetalle::class, "idventas", "IdVentas");
+    }
+
+    /**
+     * 🔥 NUEVO: Turno al que pertenece esta venta
+     */
+    public function turno()
+    {
+        return $this->belongsTo(
+            \App\Models\Gestion\Todos\Turno::class,
+            'IdTurno',
+            'IdTurno'
+        );
     }
 }

@@ -183,6 +183,9 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
         Route::get('/', [ContextoController::class, 'index'])->name('contexto.index');
         Route::get('/sucursales/{empresa}', [ContextoController::class, 'sucursales'])->name('contexto.sucursales');
         Route::post('/', [ContextoController::class, 'store'])->name('contexto.store');
+        // 🔥 NUEVO: turnos de una sucursal (para el dropdown de Contexto)
+        Route::get('/turnos/{empresaId}/{sucursalId}', [ContextoController::class, 'turnos'])
+            ->name('contexto.turnos');
     });
 
     // ============================================================
@@ -245,6 +248,12 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
 
         // ---------- 3.5 TODOS ----------
         Route::prefix('todos')->group(function () {
+            Route::prefix('/turno')->name('turno.')->group(function () {
+                Route::get('/', [\App\Http\Controllers\Gestion\Todos\TurnoController::class, 'index'])->name('index');
+                Route::post('/', [\App\Http\Controllers\Gestion\Todos\TurnoController::class, 'store'])->name('store');
+                Route::put('/{id}', [\App\Http\Controllers\Gestion\Todos\TurnoController::class, 'update'])->name('update');
+                Route::delete('/{id}', [\App\Http\Controllers\Gestion\Todos\TurnoController::class, 'destroy'])->name('destroy');
+            });
             Route::prefix('identificador')->group(function () {
                 Route::get('/', [IdentificadorController::class, 'index'])->name('gestion.todos.identificador.index');
                 Route::get('/listar', [IdentificadorController::class, 'listar'])->name('gestion.todos.identificador.listar'); // ← NUEVA
@@ -855,7 +864,13 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
         // 3.17 REPORTES (TODOS LOS CONTROLLERS DE LA CARPETA Reportes)
         // ============================================================
         Route::prefix('reportes')->group(function () {
-            
+            // Informe de Ventas por Turno y Sucursal (Excel)
+            Route::prefix('informe-ventas-turno-sucursal')->group(function () {
+                Route::get('/', [\App\Http\Controllers\Gestion\Reportes\InformeVentasPorTurnoSucursalController::class, 'index'])
+                    ->name('reportes.informe-turno-sucursal.index');
+                Route::get('/exportar', [\App\Http\Controllers\Gestion\Reportes\InformeVentasPorTurnoSucursalController::class, 'exportarExcel'])
+                    ->name('reportes.informe-turno-sucursal.exportar');
+            });
             // Ventas por Vendedor
             Route::prefix('ventas-vendedor')->group(function () {
                 Route::get('/', [ReporteVentasVendedorController::class, 'index'])->name('reporte-ventas-vendedor.index');

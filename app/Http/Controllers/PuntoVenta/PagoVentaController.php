@@ -420,6 +420,7 @@ class PagoVentaController extends Controller
                     'IdNIT' => $idIdentificadorClienteComprador,
                     'TicketDia' => $ticketDia,
                     'Observacion' => $request->observacion ?? '',
+                    'IdTurno' => session('turno_id'),  // 🔥 NUEVO
                 ]);
 
             $this->registrarSalidaInventario($ventaId, $fechaCliente);
@@ -470,7 +471,7 @@ class PagoVentaController extends Controller
                 'ticket_dia' => $ticketDia,
                 'numero_factura' => $nuevoNumeroFactura,
                 'pdf_url' => route('ventas.factura-pdf', $ventaId),
-                'redirect_to' => $eraMesa ? route('mesas.index') : null,  // 🔥 NUEVO
+                'redirect_to' => $eraMesa ? route('mesas.index') : null,
             ]);
 
         } catch (\Exception $e) {
@@ -1062,6 +1063,11 @@ class PagoVentaController extends Controller
                 $alturaTotal += 4;
             }
             
+            // 🔥 NUEVO: sumar altura si hay turno
+            if ($venta->IdTurno) {
+                $alturaTotal += 4;
+            }
+            
             $alturaTotal += 4 + 4 + 6 + 4 + 10;
             
             $alturaMinima = 80;
@@ -1271,6 +1277,21 @@ class PagoVentaController extends Controller
             $pdf->Cell($width, 4, "VENDEDOR: " . ($operador->Nombre ?? ''), 0, 1, 'L');
             $y += 4;
             
+            // 🔥 NUEVO: Turno debajo de vendedor
+            if ($venta->IdTurno) {
+                $turno = DB::connection('mysql_gestion_comercial_alimentos')
+                    ->table('todos_turno')
+                    ->where('IdTurno', $venta->IdTurno)
+                    ->first();
+
+                if ($turno) {
+                    $textoTurno = "TURNO: " . $turno->Nombre;
+                    $pdf->SetXY($x, $y);
+                    $pdf->Cell($width, 4, $textoTurno, 0, 1, 'L');
+                    $y += 4;
+                }
+            }
+            
             $pdf->SetXY($x, $y);
             $pdf->Cell($width, 4, "TICKET: " . ($venta->TicketDia ?? '0'), 0, 1, 'L');
             $y += 3;
@@ -1366,6 +1387,7 @@ class PagoVentaController extends Controller
                     'IdOperadorActualiza' => $operadorId,
                     'TicketDia' => $ticketDia,
                     'Observacion' => $request->observacion ?? '',
+                    'IdTurno' => session('turno_id'),  // 🔥 NUEVO
                 ]);
 
             $this->registrarSalidaInventario($ventaId, $fechaCliente);
@@ -1386,7 +1408,6 @@ class PagoVentaController extends Controller
             // 🔥🔥🔥 FIN NUEVO 🔥🔥🔥
 
             session()->forget('venta_actual_id');
-            // 🔥 NUEVO: limpiar sesión de mesa
             session()->forget('venta_tactil_modo');
             session()->forget('venta_tactil_mesa_id');
 
