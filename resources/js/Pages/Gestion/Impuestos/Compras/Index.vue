@@ -120,11 +120,6 @@ onUnmounted(() => {
                             <i class="fas fa-plus text-[10px]"></i>
                             <span>Nueva Compra</span>
                         </Link>
-                        <Link href="/gestion/compras/gestion-estado" 
-                            class="flex-1 sm:flex-initial bg-gray-200 hover:bg-gray-300 text-gray-700 px-3 py-1.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition">
-                            <i class="fas fa-cog text-[10px]"></i>
-                            <span>Gestión</span>
-                        </Link>
                     </div>
                 </div>
 
