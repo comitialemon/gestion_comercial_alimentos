@@ -151,6 +151,7 @@ use App\Http\Controllers\PuntoVenta\CajaController;
 use App\Http\Controllers\Gestion\Inventario\ProductoHorneadoController;
 use App\Http\Controllers\Gestion\Inventario\PreciosController;
 use App\Http\Controllers\Gestion\Inventario\PreciosApiController;
+use App\Http\Controllers\Gestion\Impuestos\VentaExternaImportacionController;
 // ============================================
 // RUTAS PÚBLICAS (Sin autenticación)
 // ============================================
@@ -476,6 +477,13 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
                 // ✅ AGREGAR ESTA LÍNEA
                 Route::post('/anular', [AnularFacturaAdminController::class, 'anular'])->name('gestion.anular-factura.admin.anular');
             });
+            // Venta Externa Importación
+            Route::prefix('ventas-externas-importacion')->group(function () {
+                Route::get('/', [VentaExternaImportacionController::class, 'index'])->name('gestion.ventas-externas-importacion.index');
+                Route::post('/importar', [VentaExternaImportacionController::class, 'importar'])->name('gestion.ventas-externas-importacion.importar');
+                Route::get('/descargar-revision', [VentaExternaImportacionController::class, 'descargarRevision'])->name('gestion.ventas-externas-importacion.descargar-revision');
+            });
+            
         });
 
         // ============================================================
