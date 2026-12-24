@@ -475,7 +475,9 @@ class VentaExternaImportacionController extends Controller
         $clienteId  = (int) session('cliente_id');
         $sucursalId = (int) session('cliente_sucursal_id');
 
-        // 1. Productos únicos importados (agrupados)
+        // ====================================================
+        // 1. DATOS PARA TABLA 1: productos + componentes
+        // ====================================================
         $productos = $this->g()
             ->table('impuestos_ventas_externas_importacion')
             ->where('IdCliente', $clienteId)
@@ -495,7 +497,6 @@ class VentaExternaImportacionController extends Controller
             ->orderBy('CodigoProducto')
             ->get();
 
-        // 2. Componentes desglosados agrupados por (IdProductoMapeado + IdProductoDetalle)
         $componentesPorProducto = $this->g()
             ->table('impuestos_ventas_externas_importacion_detalle as d')
             ->join('impuestos_ventas_externas_importacion as i', 'i.IdImportacion', '=', 'd.IdImportacion')
@@ -515,35 +516,59 @@ class VentaExternaImportacionController extends Controller
             ->get()
             ->groupBy('IdProductoMapeado');
 
-        // 3. Construir Excel
+        // ====================================================
+        // 2. DATOS PARA TABLA 2: resumen por componente
+        // ====================================================
+        $resumenComponentes = $this->g()
+            ->table('impuestos_ventas_externas_importacion_detalle as d')
+            ->join('impuestos_ventas_externas_importacion as i', 'i.IdImportacion', '=', 'd.IdImportacion')
+            ->where('i.IdCliente', $clienteId)
+            ->where('i.IdClienteSucursal', $sucursalId)
+            ->groupBy('d.IdProductoDetalle', 'd.DescripcionProductoDetalle')
+            ->selectRaw('
+                d.IdProductoDetalle as id_producto,
+                d.DescripcionProductoDetalle as nombre,
+                SUM(d.CantidadTotal) as total_unidades,
+                COUNT(DISTINCT d.IdImportacion) as total_registros,
+                COUNT(DISTINCT i.IdProductoMapeado) as total_productos_padre
+            ')
+            ->orderBy('d.DescripcionProductoDetalle')
+            ->get();
+
+        // ====================================================
+        // 3. CONSTRUIR EXCEL
+        // ====================================================
         $spreadsheet = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
         $worksheet = $spreadsheet->getActiveSheet();
 
         // Título
         $worksheet->setCellValue('A1', 'Revisión de códigos importados vs catálogo');
-        $worksheet->mergeCells('A1:I1');
+        $worksheet->mergeCells('A1:E1');
         $worksheet->getStyle('A1')->getFont()->setBold(true)->setSize(14);
         $worksheet->getStyle('A1')->getAlignment()->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_CENTER);
 
-        // Cabeceras
+        // ====================================================
+        // TABLA 1: Productos + Componentes (columnas reducidas)
+        // ====================================================
+        // A: Código | B: Nombre | C: Nombre Catálogo | D: Unidades Vendidas | E: Monto | F: ¿Tiene comp? -> lo quitamos
+        // Nueva estructura: A: Código | B: Nombre (Excel) | C: Nombre Catálogo | D: Unidades Vendidas | E: Monto | F: Porción (solo componente)
         $headers = [
-            'Código (Excel)',
-            'Nombre (Excel)',
-            '¿Encontrado?',
-            'ID Catálogo',
+            'Código',
+            'Nombre',
             'Nombre Catálogo',
-            'Registros',
-            'Cantidad',
+            'Unidades Vendidas',
             'Monto',
-            '¿Tiene composición?'
+            'Porción / Info'
         ];
         foreach ($headers as $idx => $h) {
             $col = chr(65 + $idx);
             $worksheet->setCellValue("{$col}3", $h);
         }
-        $worksheet->getStyle('A3:I3')->getFont()->setBold(true);
-        $worksheet->getStyle('A3:I3')->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
-        $worksheet->getStyle('A3:I3')->getFill()->setFillType(\PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID)->getStartColor()->setRGB('E6F7FE');
+        $worksheet->getStyle('A3:F3')->getFont()->setBold(true);
+        $worksheet->getStyle('A3:F3')->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
+        $worksheet->getStyle('A3:F3')->getFill()->setFillType(\PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID)->getStartColor()->setRGB('E6F7FE');
+        $worksheet->getStyle('A3:F3')->getAlignment()->setWrapText(true);
+        $worksheet->getRowDimension(3)->setRowHeight(30);
 
         $fila = 4;
         $totalGeneralUnidades = 0;
@@ -553,21 +578,20 @@ class VentaExternaImportacionController extends Controller
         foreach ($productos as $p) {
             $tieneComp = isset($componentesPorProducto[$p->IdProductoMapeado]) && $componentesPorProducto[$p->IdProductoMapeado]->isNotEmpty();
 
-            // Fila del producto
             $worksheet->setCellValue("A{$fila}", $p->codigo);
             $worksheet->setCellValue("B{$fila}", $p->nombre_excel);
-            $worksheet->setCellValue("C{$fila}", $p->ProductoEncontrado ? 'SÍ' : 'NO');
-            $worksheet->setCellValue("D{$fila}", $p->IdProductoMapeado);
-            $worksheet->setCellValue("E{$fila}", $p->nombre_catalogo);
-            $worksheet->setCellValue("F{$fila}", $p->total_registros);
-            $worksheet->setCellValue("G{$fila}", $p->total_cantidad);
-            $worksheet->setCellValue("H{$fila}", $p->total_monto);
-            $worksheet->setCellValue("I{$fila}", $tieneComp ? 'SÍ' : 'NO');
+            $worksheet->setCellValue("C{$fila}", $p->nombre_catalogo);
+            $worksheet->setCellValue("D{$fila}", $p->total_cantidad);
+            $worksheet->setCellValue("E{$fila}", $p->total_monto);
+            $worksheet->setCellValue("F{$fila}", $tieneComp ? 'SÍ' : 'NO');
 
-            $worksheet->getStyle("A{$fila}:I{$fila}")->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
-            $worksheet->getStyle("A{$fila}:I{$fila}")->getFont()->setBold(true);
+            $worksheet->getStyle("A{$fila}:F{$fila}")->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
+            $worksheet->getStyle("A{$fila}:F{$fila}")->getFont()->setBold(true);
 
-            // Resaltar los NO en rojo
+            // 🔥 Ajuste multilínea en Nombre Catálogo
+            $worksheet->getStyle("C{$fila}")->getAlignment()->setWrapText(true);
+            $worksheet->getStyle("B{$fila}")->getAlignment()->setWrapText(true);
+
             if (!$p->ProductoEncontrado) {
                 $worksheet->getStyle("C{$fila}")->getFont()->getColor()->setRGB('CC0000');
             }
@@ -577,26 +601,25 @@ class VentaExternaImportacionController extends Controller
 
             $fila++;
 
-            // 🔥 Si tiene componentes, listar debajo (indentados)
             if ($tieneComp) {
                 $componentes = $componentesPorProducto[$p->IdProductoMapeado];
 
                 foreach ($componentes as $comp) {
-                    $worksheet->setCellValue("A{$fila}", '');  // código vacío
+                    $worksheet->setCellValue("A{$fila}", '');
                     $worksheet->setCellValue("B{$fila}", '   ↳ ' . ($comp->DescripcionProductoDetalle ?? 'Producto #' . $comp->IdProductoDetalle));
-                    $worksheet->setCellValue("C{$fila}", '');
-                    $worksheet->setCellValue("D{$fila}", $comp->IdProductoDetalle);
-                    $worksheet->setCellValue("E{$fila}", 'Componente');
-                    $worksheet->setCellValue("F{$fila}", $comp->total_ventas);
-                    $worksheet->setCellValue("G{$fila}", $comp->total_unidades);
-                    $worksheet->setCellValue("H{$fila}", '');
-                    $worksheet->setCellValue("I{$fila}", 'Porción: ' . $comp->porcion);
+                    $worksheet->setCellValue("C{$fila}", 'Componente');
+                    $worksheet->setCellValue("D{$fila}", $comp->total_unidades);
+                    $worksheet->setCellValue("E{$fila}", '');
+                    $worksheet->setCellValue("F{$fila}", 'Porción: ' . $comp->porcion);
 
-                    $worksheet->getStyle("A{$fila}:I{$fila}")->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
+                    $worksheet->getStyle("A{$fila}:F{$fila}")->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
                     $worksheet->getStyle("B{$fila}")->getFont()->getColor()->setRGB('555555');
                     $worksheet->getStyle("B{$fila}")->getFont()->setItalic(true);
-                    $worksheet->getStyle("D{$fila}:I{$fila}")->getFont()->getColor()->setRGB('555555');
-                    $worksheet->getStyle("D{$fila}:I{$fila}")->getFont()->setItalic(true);
+                    $worksheet->getStyle("C{$fila}:F{$fila}")->getFont()->getColor()->setRGB('555555');
+                    $worksheet->getStyle("C{$fila}:F{$fila}")->getFont()->setItalic(true);
+
+                    // 🔥 WrapText también en componentes
+                    $worksheet->getStyle("B{$fila}")->getAlignment()->setWrapText(true);
 
                     $totalGeneralComponentes += (float) $comp->total_unidades;
                     $fila++;
@@ -604,33 +627,83 @@ class VentaExternaImportacionController extends Controller
             }
         }
 
-        // Fila de totales
+        // Totales tabla 1
         $fila++;
         $worksheet->setCellValue("B{$fila}", 'TOTALES GENERALES');
-        $worksheet->getStyle("B{$fila}:I{$fila}")->getFont()->setBold(true);
-        $worksheet->setCellValue("G{$fila}", $totalGeneralUnidades);
-        $worksheet->setCellValue("H{$fila}", $totalGeneralMonto);
-        $worksheet->getStyle("A{$fila}:I{$fila}")->getBorders()->getTop()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_MEDIUM);
+        $worksheet->getStyle("B{$fila}:F{$fila}")->getFont()->setBold(true);
+        $worksheet->setCellValue("D{$fila}", $totalGeneralUnidades);
+        $worksheet->setCellValue("E{$fila}", $totalGeneralMonto);
+        $worksheet->getStyle("A{$fila}:F{$fila}")->getBorders()->getTop()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_MEDIUM);
         $fila++;
 
-        $worksheet->setCellValue("B{$fila}", 'Total unidades desglosadas (componentes):');
-        $worksheet->setCellValue("G{$fila}", $totalGeneralComponentes);
+        $worksheet->setCellValue("B{$fila}", 'Total unidades reales (componentes):');
+        $worksheet->setCellValue("D{$fila}", $totalGeneralComponentes);
         $worksheet->getStyle("B{$fila}")->getFont()->setItalic(true);
-        $worksheet->getStyle("G{$fila}")->getFont()->setBold(true);
+        $worksheet->getStyle("D{$fila}")->getFont()->setBold(true);
 
-        // Anchos de columna
+        // ====================================================
+        // TABLA 2: Resumen por componente (columnas reducidas)
+        // ====================================================
+        $fila += 3;
+
+        $worksheet->setCellValue("A{$fila}", 'RESUMEN TOTAL POR COMPONENTE');
+        $worksheet->mergeCells("A{$fila}:D{$fila}");
+        $worksheet->getStyle("A{$fila}")->getFont()->setBold(true)->setSize(12);
+        $worksheet->getStyle("A{$fila}")->getAlignment()->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_CENTER);
+        $fila++;
+
+        $worksheet->setCellValue("A{$fila}", 'Suma de todas las apariciones del componente (directo + por combos)');
+        $worksheet->mergeCells("A{$fila}:D{$fila}");
+        $worksheet->getStyle("A{$fila}")->getFont()->setItalic(true)->setSize(9);
+        $worksheet->getStyle("A{$fila}")->getAlignment()->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_CENTER);
+        $fila++;
+
+        $headersResumen = [
+            'ID Componente',
+            'Nombre Componente',
+            'Total Unidades Reales',
+            'Aparece en N productos'
+        ];
+        foreach ($headersResumen as $idx => $h) {
+            $col = chr(65 + $idx);
+            $worksheet->setCellValue("{$col}{$fila}", $h);
+        }
+        $worksheet->getStyle("A{$fila}:D{$fila}")->getFont()->setBold(true);
+        $worksheet->getStyle("A{$fila}:D{$fila}")->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
+        $worksheet->getStyle("A{$fila}:D{$fila}")->getFill()->setFillType(\PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID)->getStartColor()->setRGB('FFF3CD');
+        $worksheet->getStyle("A{$fila}:D{$fila}")->getAlignment()->setWrapText(true);
+        $worksheet->getRowDimension($fila)->setRowHeight(30);
+        $fila++;
+
+        $filaInicioResumen = $fila;
+        $totalResumenUnidades = 0;
+
+        foreach ($resumenComponentes as $r) {
+            $worksheet->setCellValue("A{$fila}", $r->id_producto);
+            $worksheet->setCellValue("B{$fila}", $r->nombre);
+            $worksheet->setCellValue("C{$fila}", (float) $r->total_unidades);
+            $worksheet->setCellValue("D{$fila}", $r->total_productos_padre);
+            $worksheet->getStyle("A{$fila}:D{$fila}")->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
+            $totalResumenUnidades += (float) $r->total_unidades;
+            $fila++;
+        }
+
+        $worksheet->setCellValue("B{$fila}", 'TOTAL');
+        $worksheet->setCellValue("C{$fila}", $totalResumenUnidades);
+        $worksheet->getStyle("A{$fila}:D{$fila}")->getFont()->setBold(true);
+        $worksheet->getStyle("A{$fila}:D{$fila}")->getBorders()->getTop()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_MEDIUM);
+
+        // Anchos
         $worksheet->getColumnDimension('A')->setWidth(15);
         $worksheet->getColumnDimension('B')->setWidth(45);
-        $worksheet->getColumnDimension('C')->setWidth(12);
-        $worksheet->getColumnDimension('D')->setWidth(12);
-        $worksheet->getColumnDimension('E')->setWidth(30);
-        $worksheet->getColumnDimension('F')->setWidth(10);
-        $worksheet->getColumnDimension('G')->setWidth(12);
-        $worksheet->getColumnDimension('H')->setWidth(14);
-        $worksheet->getColumnDimension('I')->setWidth(18);
+        $worksheet->getColumnDimension('C')->setWidth(25);
+        $worksheet->getColumnDimension('D')->setWidth(18);
+        $worksheet->getColumnDimension('E')->setWidth(14);
+        $worksheet->getColumnDimension('F')->setWidth(18);
 
         // Formato de números
-        $worksheet->getStyle("G4:H{$fila}")->getNumberFormat()->setFormatCode('#,##0.00');
+        $worksheet->getStyle("D4:E{$fila}")->getNumberFormat()->setFormatCode('#,##0.00');
+        $worksheet->getStyle("C{$filaInicioResumen}:C{$fila}")->getNumberFormat()->setFormatCode('#,##0.00');
 
         // Descargar
         $nombreArchivo = 'RevisionCodigosImportados_' . date('Ymd_His') . '.xlsx';
