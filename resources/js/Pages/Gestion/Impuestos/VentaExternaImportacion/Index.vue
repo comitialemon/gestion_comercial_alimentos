@@ -72,8 +72,22 @@ const importar = async () => {
 
         resultado.value = data
         if (data.success) {
+            // Actualizar la lista de recientes SIN recargar la página
+            const nombreSubido = archivo.value?.name
+            if (nombreSubido) {
+                const existenteIdx = recientes.value.findIndex(r => r.ArchivoOrigen === nombreSubido)
+                if (existenteIdx !== -1) {
+                    recientes.value[existenteIdx].total_registros = 
+                        (parseInt(recientes.value[existenteIdx].total_registros) || 0) + (data.insertados || 0)
+                } else {
+                    recientes.value.unshift({
+                        ArchivoOrigen: nombreSubido,
+                        total_registros: data.insertados || 0,
+                        fecha_importacion: new Date().toISOString(),
+                    })
+                }
+            }
             limpiarArchivo()
-            setTimeout(() => window.location.reload(), 1500)
         } else {
             error.value = data.error || 'Error al importar'
         }
@@ -205,6 +219,8 @@ const importar = async () => {
                                 <span v-if="resultado.omitidos > 0"> · Vacías: {{ resultado.omitidos }}</span>
                                 <span v-if="resultado.encontrados > 0" class="text-emerald-700 font-semibold"> · Encontrados: {{ resultado.encontrados }}</span>
                                 <span v-if="resultado.no_encontrados > 0" class="text-amber-700 font-semibold"> · Sin mapeo: {{ resultado.no_encontrados }}</span>
+                                <span v-if="resultado.desglosados > 0" class="text-blue-700 font-semibold"> · Desglosados: {{ resultado.desglosados }}</span>
+                                <span v-if="resultado.filtrados > 0" class="text-orange-700 font-semibold"> · Descartados por filtro: {{ resultado.filtrados }}</span>
                                 <span v-if="resultado.turno"> · Turno: {{ resultado.turno }}</span>
                             </p>
                         </div>

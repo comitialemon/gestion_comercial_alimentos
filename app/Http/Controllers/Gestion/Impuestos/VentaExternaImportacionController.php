@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use PhpOffice\PhpSpreadsheet\IOFactory;
+use App\Models\Gestion\Impuestos\VentaExternaImportacionDetalle;
 
 class VentaExternaImportacionController extends Controller
 {
@@ -126,7 +127,7 @@ class VentaExternaImportacionController extends Controller
                 }
             }
 
-            // 🔥 Cargar claves existentes en BD para evitar duplicados
+            // 🔥 PRECARGA 1: claves existentes para duplicados
             $existentes = $this->g()
                 ->table('impuestos_ventas_externas_importacion')
                 ->where('IdCliente', $clienteId)
@@ -137,7 +138,7 @@ class VentaExternaImportacionController extends Controller
                 ->flip()
                 ->all();
 
-            // 🔥 Cargar catálogo de productos de VENTA (ProductoVenta) para mapear códigos
+            // 🔥 PRECARGA 2: catálogo de productos de venta (código → id + nombre)
             $productosPorCodigo = $this->g()
                 ->table('inventario_relacion_ventainventario')
                 ->where('IdCliente', $clienteId)
@@ -151,6 +152,53 @@ class VentaExternaImportacionController extends Controller
                 ])
                 ->all();
 
+            // 🔥 PRECARGA 3: composiciones de TODOS los productos
+            $composiciones = [];
+            $composicionesRaw = $this->g()
+                ->table('inventario_relacion_ventainventario_detalle as d')
+                ->leftJoin('inventario_productodetalle as pd', 'pd.IdProducto', '=', 'd.IdProducto')
+                ->where('pd.IdCliente', $clienteId)
+                ->get(['d.IdDetalleProducto', 'd.IdProducto', 'd.Porcion', 'pd.Descripcion']);
+
+            foreach ($composicionesRaw as $c) {
+                $composiciones[(int) $c->IdDetalleProducto][] = [
+                    'id_producto' => (int) $c->IdProducto,
+                    'porcion'     => (float) $c->Porcion,
+                    'nombre'      => $c->Descripcion,
+                ];
+            }
+            unset($composicionesRaw);
+
+            // 🔥 PRECARGA 4: nombres de todos los productos detalle
+            $nombresDetalle = $this->g()
+                ->table('inventario_productodetalle')
+                ->where('IdCliente', $clienteId)
+                ->pluck('Descripcion', 'IdProducto')
+                ->all();
+
+            // 🔥 PRECARGA 5: selección de productos detalle para filtrar
+            $productosDetalleSeleccionados = $this->g()
+                ->table('impuestos_ventas_externas_productos')
+                ->where('IdCliente', $clienteId)
+                ->where('IdClienteSucursal', $sucursalId)
+                ->where('ActivoInactivo', 0)
+                ->pluck('IdProductoDetalle')
+                ->map(fn($id) => (int) $id)
+                ->all();
+
+            // 🔥 PRECARGA 6: productos venta que contienen al menos un detalle seleccionado
+            $productosVentaRelacionados = [];
+            if (!empty($productosDetalleSeleccionados)) {
+                $productosVentaRelacionados = $this->g()
+                    ->table('inventario_relacion_ventainventario_detalle')
+                    ->whereIn('IdProducto', $productosDetalleSeleccionados)
+                    ->pluck('IdDetalleProducto')
+                    ->map(fn($id) => (int) $id)
+                    ->unique()
+                    ->values()
+                    ->all();
+            }
+
             $registros = [];
             $ahora = now();
             $totalFilas = count($filas);
@@ -159,6 +207,10 @@ class VentaExternaImportacionController extends Controller
             $duplicados = 0;
             $encontrados = 0;
             $noEncontrados = 0;
+            $desglosados = 0;
+            $descartadosPorFiltro = 0;
+
+            $desglosesPendientes = [];
 
             DB::beginTransaction();
 
@@ -198,7 +250,7 @@ class VentaExternaImportacionController extends Controller
                 }
                 $existentes[$clave] = true;
 
-                // 🔥 Validar producto contra catálogo
+                // Validar producto contra catálogo
                 $codigoNorm = strtoupper(trim((string) ($codigoProd ?? '')));
                 $mapeo = $productosPorCodigo[$codigoNorm] ?? null;
 
@@ -207,6 +259,15 @@ class VentaExternaImportacionController extends Controller
                 $descripcionMapeada = $mapeo['nombre'] ?? null;
 
                 if ($productoEncontrado) $encontrados++; else $noEncontrados++;
+
+                // 🔥 FILTRO AUTOMÁTICO: si hay selección configurada, descartar los que no aportan
+                if (!empty($productosDetalleSeleccionados)) {
+                    $aportaAlFiltro = $idProductoMapeado && in_array($idProductoMapeado, $productosVentaRelacionados, true);
+                    if (!$aportaAlFiltro) {
+                        $descartadosPorFiltro++;
+                        continue;
+                    }
+                }
 
                 $registros[] = [
                     'IdCliente'                => $clienteId,
@@ -233,11 +294,92 @@ class VentaExternaImportacionController extends Controller
                     'IdOperadorImporta'        => $operadorId,
                     'FechaImportacion'         => $ahora,
                 ];
+
+                // Guardar desglose
+                if ($idProductoMapeado && isset($composiciones[$idProductoMapeado])) {
+                    $desglosesPendientes[] = [
+                        'idx'        => count($registros) - 1,
+                        'id_venta'   => $idProductoMapeado,
+                        'cantidad'   => $cantidad,
+                        'composicion'=> $composiciones[$idProductoMapeado],
+                    ];
+                }
+
                 $insertados++;
             }
 
-            foreach (array_chunk($registros, 500) as $chunk) {
-                VentaExternaImportacion::insert($chunk);
+            // Insertar ventas en chunks y obtener IDs
+            $idsInsertados = [];
+            $offset = 0;
+
+            if (!empty($registros)) {
+                foreach (array_chunk($registros, 500) as $chunk) {
+                    VentaExternaImportacion::insert($chunk);
+
+                    $claves = array_map(fn($r) => [
+                        'NroFactura'     => $r['NroFactura'],
+                        'Fecha'          => $r['Fecha'],
+                        'HoraMinuto'     => $r['HoraMinuto'],
+                        'CodigoProducto' => $r['CodigoProducto'],
+                        'GrupoMinuto'    => $r['GrupoMinuto'],
+                    ], $chunk);
+
+                    $clavesTexto = array_map(fn($c) =>
+                        ($c['NroFactura'] ?? '') . '|' . ($c['Fecha'] ?? '') . '|' .
+                        ($c['HoraMinuto'] ?? '') . '|' . ($c['CodigoProducto'] ?? '') . '|' .
+                        ($c['GrupoMinuto'] ?? '')
+                    , $claves);
+
+                    $insertadosChunk = $this->g()
+                        ->table('impuestos_ventas_externas_importacion')
+                        ->where('IdCliente', $clienteId)
+                        ->where('IdClienteSucursal', $sucursalId)
+                        ->where('ArchivoOrigen', $nombreArchivo)
+                        ->selectRaw("IdImportacion, CONCAT_WS('|', NroFactura, Fecha, HoraMinuto, CodigoProducto, GrupoMinuto) as clave")
+                        ->get()
+                        ->keyBy('clave');
+
+                    foreach ($clavesTexto as $idx => $clave) {
+                        if (isset($insertadosChunk[$clave])) {
+                            $idsInsertados[$offset + $idx] = $insertadosChunk[$clave]->IdImportacion;
+                        }
+                    }
+
+                    $offset += count($chunk);
+                }
+            }
+
+            // Insertar detalles de composición
+            if (!empty($desglosesPendientes)) {
+                $detallesInsertar = [];
+
+                foreach ($desglosesPendientes as $d) {
+                    $idImportacion = $idsInsertados[$d['idx']] ?? null;
+                    if (!$idImportacion) continue;
+
+                    foreach ($d['composicion'] as $comp) {
+                        // 🔥 Si hay selección, solo insertar componentes seleccionados
+                        if (!empty($productosDetalleSeleccionados) && !in_array($comp['id_producto'], $productosDetalleSeleccionados, true)) {
+                            continue;
+                        }
+
+                        $cantidadTotal = $comp['porcion'] * $d['cantidad'];
+                        if ($cantidadTotal <= 0) continue;
+
+                        $detallesInsertar[] = [
+                            'IdImportacion'                => $idImportacion,
+                            'IdProductoDetalle'            => $comp['id_producto'],
+                            'Porcion'                      => $comp['porcion'],
+                            'CantidadTotal'                => $cantidadTotal,
+                            'DescripcionProductoDetalle'   => $comp['nombre'] ?? ($nombresDetalle[$comp['id_producto']] ?? null),
+                        ];
+                        $desglosados++;
+                    }
+                }
+
+                foreach (array_chunk($detallesInsertar, 500) as $chunk) {
+                    VentaExternaImportacionDetalle::insert($chunk);
+                }
             }
 
             DB::commit();
@@ -250,6 +392,8 @@ class VentaExternaImportacionController extends Controller
                 'duplicados'     => $duplicados,
                 'encontrados'    => $encontrados,
                 'no_encontrados' => $noEncontrados,
+                'desglosados'    => $desglosados,
+                'filtrados'      => $descartadosPorFiltro,  // 🔥 NUEVO: cuántos se descartaron por filtro
                 'turno'          => $turnoValido->Nombre ?? null,
             ]);
 
@@ -322,6 +466,7 @@ class VentaExternaImportacionController extends Controller
     }
     /**
      * Descargar Excel de revisión: códigos encontrados vs no encontrados
+     * + componentes desglosados de cada producto
      */
     public function descargarRevision()
     {
@@ -330,6 +475,7 @@ class VentaExternaImportacionController extends Controller
         $clienteId  = (int) session('cliente_id');
         $sucursalId = (int) session('cliente_sucursal_id');
 
+        // 1. Productos únicos importados (agrupados)
         $productos = $this->g()
             ->table('impuestos_ventas_externas_importacion')
             ->where('IdCliente', $clienteId)
@@ -349,24 +495,65 @@ class VentaExternaImportacionController extends Controller
             ->orderBy('CodigoProducto')
             ->get();
 
+        // 2. Componentes desglosados agrupados por (IdProductoMapeado + IdProductoDetalle)
+        $componentesPorProducto = $this->g()
+            ->table('impuestos_ventas_externas_importacion_detalle as d')
+            ->join('impuestos_ventas_externas_importacion as i', 'i.IdImportacion', '=', 'd.IdImportacion')
+            ->where('i.IdCliente', $clienteId)
+            ->where('i.IdClienteSucursal', $sucursalId)
+            ->whereNotNull('i.IdProductoMapeado')
+            ->groupBy('i.IdProductoMapeado', 'd.IdProductoDetalle', 'd.DescripcionProductoDetalle')
+            ->selectRaw('
+                i.IdProductoMapeado,
+                d.IdProductoDetalle,
+                d.DescripcionProductoDetalle,
+                SUM(d.CantidadTotal) as total_unidades,
+                COUNT(DISTINCT d.IdImportacion) as total_ventas,
+                MAX(d.Porcion) as porcion
+            ')
+            ->orderBy('d.IdProductoDetalle')
+            ->get()
+            ->groupBy('IdProductoMapeado');
+
+        // 3. Construir Excel
         $spreadsheet = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
         $worksheet = $spreadsheet->getActiveSheet();
 
+        // Título
         $worksheet->setCellValue('A1', 'Revisión de códigos importados vs catálogo');
-        $worksheet->mergeCells('A1:G1');
+        $worksheet->mergeCells('A1:I1');
         $worksheet->getStyle('A1')->getFont()->setBold(true)->setSize(14);
         $worksheet->getStyle('A1')->getAlignment()->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_CENTER);
 
-        $headers = ['Código (Excel)', 'Nombre (Excel)', '¿Encontrado?', 'ID Catálogo', 'Nombre Catálogo', 'Registros', 'Cantidad', 'Monto'];
+        // Cabeceras
+        $headers = [
+            'Código (Excel)',
+            'Nombre (Excel)',
+            '¿Encontrado?',
+            'ID Catálogo',
+            'Nombre Catálogo',
+            'Registros',
+            'Cantidad',
+            'Monto',
+            '¿Tiene composición?'
+        ];
         foreach ($headers as $idx => $h) {
             $col = chr(65 + $idx);
             $worksheet->setCellValue("{$col}3", $h);
         }
-        $worksheet->getStyle('A3:H3')->getFont()->setBold(true);
-        $worksheet->getStyle('A3:H3')->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
+        $worksheet->getStyle('A3:I3')->getFont()->setBold(true);
+        $worksheet->getStyle('A3:I3')->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
+        $worksheet->getStyle('A3:I3')->getFill()->setFillType(\PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID)->getStartColor()->setRGB('E6F7FE');
 
         $fila = 4;
+        $totalGeneralUnidades = 0;
+        $totalGeneralMonto = 0;
+        $totalGeneralComponentes = 0;
+
         foreach ($productos as $p) {
+            $tieneComp = isset($componentesPorProducto[$p->IdProductoMapeado]) && $componentesPorProducto[$p->IdProductoMapeado]->isNotEmpty();
+
+            // Fila del producto
             $worksheet->setCellValue("A{$fila}", $p->codigo);
             $worksheet->setCellValue("B{$fila}", $p->nombre_excel);
             $worksheet->setCellValue("C{$fila}", $p->ProductoEncontrado ? 'SÍ' : 'NO');
@@ -375,28 +562,77 @@ class VentaExternaImportacionController extends Controller
             $worksheet->setCellValue("F{$fila}", $p->total_registros);
             $worksheet->setCellValue("G{$fila}", $p->total_cantidad);
             $worksheet->setCellValue("H{$fila}", $p->total_monto);
-            $worksheet->getStyle("A{$fila}:H{$fila}")->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
-            $fila++;
-        }
+            $worksheet->setCellValue("I{$fila}", $tieneComp ? 'SÍ' : 'NO');
 
-        // Resaltar los "NO" en rojo
-        for ($i = 4; $i < $fila; $i++) {
-            $val = $worksheet->getCell("C{$i}")->getValue();
-            if ($val === 'NO') {
-                $worksheet->getStyle("C{$i}")->getFont()->getColor()->setRGB('CC0000');
-                $worksheet->getStyle("C{$i}")->getFont()->setBold(true);
+            $worksheet->getStyle("A{$fila}:I{$fila}")->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
+            $worksheet->getStyle("A{$fila}:I{$fila}")->getFont()->setBold(true);
+
+            // Resaltar los NO en rojo
+            if (!$p->ProductoEncontrado) {
+                $worksheet->getStyle("C{$fila}")->getFont()->getColor()->setRGB('CC0000');
+            }
+
+            $totalGeneralUnidades += (float) $p->total_cantidad;
+            $totalGeneralMonto += (float) $p->total_monto;
+
+            $fila++;
+
+            // 🔥 Si tiene componentes, listar debajo (indentados)
+            if ($tieneComp) {
+                $componentes = $componentesPorProducto[$p->IdProductoMapeado];
+
+                foreach ($componentes as $comp) {
+                    $worksheet->setCellValue("A{$fila}", '');  // código vacío
+                    $worksheet->setCellValue("B{$fila}", '   ↳ ' . ($comp->DescripcionProductoDetalle ?? 'Producto #' . $comp->IdProductoDetalle));
+                    $worksheet->setCellValue("C{$fila}", '');
+                    $worksheet->setCellValue("D{$fila}", $comp->IdProductoDetalle);
+                    $worksheet->setCellValue("E{$fila}", 'Componente');
+                    $worksheet->setCellValue("F{$fila}", $comp->total_ventas);
+                    $worksheet->setCellValue("G{$fila}", $comp->total_unidades);
+                    $worksheet->setCellValue("H{$fila}", '');
+                    $worksheet->setCellValue("I{$fila}", 'Porción: ' . $comp->porcion);
+
+                    $worksheet->getStyle("A{$fila}:I{$fila}")->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
+                    $worksheet->getStyle("B{$fila}")->getFont()->getColor()->setRGB('555555');
+                    $worksheet->getStyle("B{$fila}")->getFont()->setItalic(true);
+                    $worksheet->getStyle("D{$fila}:I{$fila}")->getFont()->getColor()->setRGB('555555');
+                    $worksheet->getStyle("D{$fila}:I{$fila}")->getFont()->setItalic(true);
+
+                    $totalGeneralComponentes += (float) $comp->total_unidades;
+                    $fila++;
+                }
             }
         }
 
+        // Fila de totales
+        $fila++;
+        $worksheet->setCellValue("B{$fila}", 'TOTALES GENERALES');
+        $worksheet->getStyle("B{$fila}:I{$fila}")->getFont()->setBold(true);
+        $worksheet->setCellValue("G{$fila}", $totalGeneralUnidades);
+        $worksheet->setCellValue("H{$fila}", $totalGeneralMonto);
+        $worksheet->getStyle("A{$fila}:I{$fila}")->getBorders()->getTop()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_MEDIUM);
+        $fila++;
+
+        $worksheet->setCellValue("B{$fila}", 'Total unidades desglosadas (componentes):');
+        $worksheet->setCellValue("G{$fila}", $totalGeneralComponentes);
+        $worksheet->getStyle("B{$fila}")->getFont()->setItalic(true);
+        $worksheet->getStyle("G{$fila}")->getFont()->setBold(true);
+
+        // Anchos de columna
         $worksheet->getColumnDimension('A')->setWidth(15);
-        $worksheet->getColumnDimension('B')->setWidth(35);
+        $worksheet->getColumnDimension('B')->setWidth(45);
         $worksheet->getColumnDimension('C')->setWidth(12);
         $worksheet->getColumnDimension('D')->setWidth(12);
-        $worksheet->getColumnDimension('E')->setWidth(35);
+        $worksheet->getColumnDimension('E')->setWidth(30);
         $worksheet->getColumnDimension('F')->setWidth(10);
         $worksheet->getColumnDimension('G')->setWidth(12);
         $worksheet->getColumnDimension('H')->setWidth(14);
+        $worksheet->getColumnDimension('I')->setWidth(18);
 
+        // Formato de números
+        $worksheet->getStyle("G4:H{$fila}")->getNumberFormat()->setFormatCode('#,##0.00');
+
+        // Descargar
         $nombreArchivo = 'RevisionCodigosImportados_' . date('Ymd_His') . '.xlsx';
 
         header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
