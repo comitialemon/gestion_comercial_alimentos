@@ -153,6 +153,7 @@ use App\Http\Controllers\Gestion\Inventario\PreciosController;
 use App\Http\Controllers\Gestion\Inventario\PreciosApiController;
 use App\Http\Controllers\Gestion\Impuestos\VentaExternaImportacionController;
 use App\Http\Controllers\Gestion\Impuestos\InformeProductosSeleccionadosController;
+use App\Http\Controllers\Gestion\Impuestos\InformeVentasExternasPorSucursalController;
 
 // ============================================
 // RUTAS PÚBLICAS (Sin autenticación)
@@ -485,7 +486,12 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
                 Route::post('/importar', [VentaExternaImportacionController::class, 'importar'])->name('gestion.ventas-externas-importacion.importar');
                 Route::get('/descargar-revision', [VentaExternaImportacionController::class, 'descargarRevision'])->name('gestion.ventas-externas-importacion.descargar-revision');
             });
-
+            Route::prefix('informe-ventas-externas-por-sucursal')->group(function () {
+                Route::get('/', [InformeVentasExternasPorSucursalController::class, 'index'])
+                    ->name('gestion.informe-ventas-externas-por-sucursal.index');
+                Route::post('/exportar', [InformeVentasExternasPorSucursalController::class, 'exportarExcel'])
+                    ->name('gestion.informe-ventas-externas-por-sucursal.exportar');
+            });
             // dentro de tu grupo de impuestos:
             Route::prefix('informe-productos-seleccionados')->group(function () {
                 Route::get('/', [InformeProductosSeleccionadosController::class, 'index'])
