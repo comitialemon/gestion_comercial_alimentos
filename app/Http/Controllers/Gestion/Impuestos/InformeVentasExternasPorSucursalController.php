@@ -5,7 +5,6 @@ namespace App\Http\Controllers\Gestion\Impuestos;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Inertia\Inertia;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
@@ -16,9 +15,6 @@ class InformeVentasExternasPorSucursalController extends Controller
 {
     private function g() { return DB::connection('mysql_gestion_comercial_alimentos'); }
 
-    /**
-     * Vista del formulario
-     */
     public function index()
     {
         $clienteId = (int) session('cliente_id');
@@ -49,16 +45,12 @@ class InformeVentasExternasPorSucursalController extends Controller
             ])
             ->values();
 
-        return Inertia::render('Gestion/Impuestos/InformeVentasExternasPorSucursal/Index', [
+        return \Inertia\Inertia::render('Gestion/Impuestos/InformeVentasExternasPorSucursal/Index', [
             'sucursales' => $sucursales,
             'turnos'     => $turnos,
-            'fechaHoy'   => date('Y-m-d'),
         ]);
     }
 
-    /**
-     * Exportar el informe en Excel
-     */
     public function exportarExcel(Request $request)
     {
         set_time_limit(0);
@@ -76,6 +68,10 @@ class InformeVentasExternasPorSucursalController extends Controller
         $fechaFinal        = $request->fecha_final;
         $sucursalIdsFiltro = $request->sucursal_ids ?? [];
         $turnoIdFiltro     = $request->turno_id;
+
+        if (!$clienteId) {
+            return response()->json(['error' => 'No hay contexto de empresa. Vuelve a iniciar sesión.'], 422);
+        }
 
         // 1. EMPRESA
         $empresa = $this->g()
@@ -146,121 +142,93 @@ class InformeVentasExternasPorSucursalController extends Controller
             $porSucursal[$sucId][] = $d;
         }
 
-        // Cachear nombres de turnos
+        // Cachear turnos
         $turnosMap = $this->g()
             ->table('todos_turno')
             ->where('IdCliente', $clienteId)
             ->pluck('Nombre', 'IdTurno')
             ->all();
 
-        // 4. CREAR SPREADSHEET CON 2 HOJAS MÍNIMO
+        // 4. SPREADSHEET
         $spreadsheet = new Spreadsheet();
 
         // ====================================================
-        // HOJA 1: RESUMEN
+        // HOJA 1: RESUMEN GLOBAL POR PRODUCTO
         // ====================================================
         $sheetResumen = $spreadsheet->getActiveSheet();
         $sheetResumen->setTitle('RESUMEN');
 
-        $sheetResumen->setCellValue('A1', 'Informe de Ventas Externas por Sucursal - RESUMEN');
-        $sheetResumen->mergeCells('A1:F1');
+        $sheetResumen->setCellValue('A1', 'Informe de Ventas Externas - RESUMEN GENERAL');
+        $sheetResumen->mergeCells('A1:C1');
         $sheetResumen->getStyle('A1')->getFont()->setBold(true)->setSize(14);
         $sheetResumen->getStyle('A1')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
 
         $sheetResumen->setCellValue('A2', 'Empresa: ' . ($empresa->Nombre ?? '') .
             ($fechaInicial || $fechaFinal ? '  |  Del ' . ($fechaInicial ?: '...') . ' al ' . ($fechaFinal ?: '...') : ''));
-        $sheetResumen->mergeCells('A2:F2');
+        $sheetResumen->mergeCells('A2:C2');
         $sheetResumen->getStyle('A2')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
 
-        // Cabeceras del resumen
-        $headersResumen = ['Sucursal', 'Registros', 'Unidades', 'Monto', '% del Total'];
+        $headersResumen = ['Producto', 'Unidades Vendidas', 'Monto'];
         foreach ($headersResumen as $idx => $h) {
             $col = chr(65 + $idx);
             $sheetResumen->setCellValue("{$col}4", $h);
         }
-        $sheetResumen->getStyle('A4:E4')->getFont()->setBold(true);
-        $sheetResumen->getStyle('A4:E4')->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN);
-        $sheetResumen->getStyle('A4:E4')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('E6F7FE');
+        $sheetResumen->getStyle('A4:C4')->getFont()->setBold(true);
+        $sheetResumen->getStyle('A4:C4')->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN);
+        $sheetResumen->getStyle('A4:C4')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('E6F7FE');
         $sheetResumen->getRowDimension(4)->setRowHeight(22);
 
+        // Agrupar por producto (sin sucursal)
+        $resumenPorProducto = [];
+        foreach ($datos as $d) {
+            $idProd = $d->IdProductoMapeado ?? 0;
+            if (!isset($resumenPorProducto[$idProd])) {
+                $resumenPorProducto[$idProd] = [
+                    'producto' => $d->producto,
+                    'unidades' => 0,
+                    'monto'    => 0,
+                ];
+            }
+            $resumenPorProducto[$idProd]['unidades'] += (float) $d->unidades;
+            $resumenPorProducto[$idProd]['monto'] += (float) $d->monto;
+        }
+
+        usort($resumenPorProducto, fn($a, $b) => strcmp($a['producto'], $b['producto']));
+
         $filaResumen = 5;
-        $totalGeneralRegistros = 0;
         $totalGeneralUnidades = 0;
         $totalGeneralMonto = 0;
 
-        // Calcular totales primero (para el % del total)
-        foreach ($sucursales as $suc) {
-            $sucId = (int) $suc->IdClienteSucursal;
-            $sucRegistros = $porSucursal[$sucId] ?? [];
-            foreach ($sucRegistros as $r) {
-                $totalGeneralRegistros += (int) $r->registros;
-                $totalGeneralUnidades += (float) $r->unidades;
-                $totalGeneralMonto += (float) $r->monto;
-            }
-        }
+        foreach ($resumenPorProducto as $r) {
+            $sheetResumen->setCellValue("A{$filaResumen}", $r['producto']);
+            $sheetResumen->setCellValue("B{$filaResumen}", $r['unidades']);
+            $sheetResumen->setCellValue("C{$filaResumen}", $r['monto']);
 
-        $sucursalesConDatos = 0;
+            $sheetResumen->getStyle("A{$filaResumen}:C{$filaResumen}")->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN);
+            $sheetResumen->getStyle("C{$filaResumen}")->getNumberFormat()->setFormatCode('#,##0.00');
 
-        foreach ($sucursales as $suc) {
-            $sucId = (int) $suc->IdClienteSucursal;
-            $sucRegistros = $porSucursal[$sucId] ?? [];
-
-            if (empty($sucRegistros)) continue;
-
-            $sucRegistrosTotal = 0;
-            $sucUnidadesTotal = 0;
-            $sucMontoTotal = 0;
-
-            foreach ($sucRegistros as $r) {
-                $sucRegistrosTotal += (int) $r->registros;
-                $sucUnidadesTotal += (float) $r->unidades;
-                $sucMontoTotal += (float) $r->monto;
-            }
-
-            $pct = $totalGeneralMonto > 0 ? ($sucMontoTotal / $totalGeneralMonto) * 100 : 0;
-
-            $nombreSuc = $suc->Nombre . ($suc->NumeroSucursal ? ' (N° ' . $suc->NumeroSucursal . ')' : '');
-
-            $sheetResumen->setCellValue("A{$filaResumen}", $nombreSuc);
-            $sheetResumen->setCellValue("B{$filaResumen}", $sucRegistrosTotal);
-            $sheetResumen->setCellValue("C{$filaResumen}", $sucUnidadesTotal);
-            $sheetResumen->setCellValue("D{$filaResumen}", $sucMontoTotal);
-            $sheetResumen->setCellValue("E{$filaResumen}", $pct / 100);
-
-            $sheetResumen->getStyle("A{$filaResumen}:E{$filaResumen}")->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN);
-            $sheetResumen->getStyle("E{$filaResumen}")->getNumberFormat()->setFormatCode('0.00%');
-            $sheetResumen->getStyle("D{$filaResumen}")->getNumberFormat()->setFormatCode('#,##0.00');
-
+            $totalGeneralUnidades += $r['unidades'];
+            $totalGeneralMonto += $r['monto'];
             $filaResumen++;
-            $sucursalesConDatos++;
         }
 
-        // Total general del resumen
-        $sheetResumen->setCellValue("A{$filaResumen}", 'TOTAL GENERAL');
-        $sheetResumen->setCellValue("B{$filaResumen}", $totalGeneralRegistros);
-        $sheetResumen->setCellValue("C{$filaResumen}", $totalGeneralUnidades);
-        $sheetResumen->setCellValue("D{$filaResumen}", $totalGeneralMonto);
-        $sheetResumen->setCellValue("E{$filaResumen}", 1);
-        $sheetResumen->getStyle("A{$filaResumen}:E{$filaResumen}")->getFont()->setBold(true);
-        $sheetResumen->getStyle("A{$filaResumen}:E{$filaResumen}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('E8F5E9');
-        $sheetResumen->getStyle("A{$filaResumen}:E{$filaResumen}")->getBorders()->getTop()->setBorderStyle(Border::BORDER_MEDIUM);
-        $sheetResumen->getStyle("E{$filaResumen}")->getNumberFormat()->setFormatCode('0.00%');
-        $sheetResumen->getStyle("D{$filaResumen}")->getNumberFormat()->setFormatCode('#,##0.00');
+        $sheetResumen->setCellValue("A{$filaResumen}", 'TOTAL');
+        $sheetResumen->setCellValue("B{$filaResumen}", $totalGeneralUnidades);
+        $sheetResumen->setCellValue("C{$filaResumen}", $totalGeneralMonto);
+        $sheetResumen->getStyle("A{$filaResumen}:C{$filaResumen}")->getFont()->setBold(true);
+        $sheetResumen->getStyle("A{$filaResumen}:C{$filaResumen}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('E8F5E9');
+        $sheetResumen->getStyle("A{$filaResumen}:C{$filaResumen}")->getBorders()->getTop()->setBorderStyle(Border::BORDER_MEDIUM);
+        $sheetResumen->getStyle("C{$filaResumen}")->getNumberFormat()->setFormatCode('#,##0.00');
 
-        // Anchos de la hoja resumen
-        $sheetResumen->getColumnDimension('A')->setWidth(35);
-        $sheetResumen->getColumnDimension('B')->setWidth(14);
-        $sheetResumen->getColumnDimension('C')->setWidth(16);
-        $sheetResumen->getColumnDimension('D')->setWidth(18);
-        $sheetResumen->getColumnDimension('E')->setWidth(14);
-
-        // Congelar cabecera
+        $sheetResumen->getColumnDimension('A')->setWidth(50);
+        $sheetResumen->getColumnDimension('B')->setWidth(20);
+        $sheetResumen->getColumnDimension('C')->setWidth(20);
         $sheetResumen->freezePane('A5');
 
         // ====================================================
-        // HOJAS 2..N+1: UNA POR SUCURSAL
+        // HOJAS POR SUCURSAL (solo con registros)
         // ====================================================
-        $nombresUsados = ['RESUMEN' => true]; // evitar duplicados
+        $nombresUsados = ['RESUMEN' => true];
 
         foreach ($sucursales as $suc) {
             $sucId = (int) $suc->IdClienteSucursal;
@@ -268,36 +236,32 @@ class InformeVentasExternasPorSucursalController extends Controller
 
             if (empty($sucRegistros)) continue;
 
-            // Crear nueva hoja
             $sheetSuc = $spreadsheet->createSheet();
-
-            // 🔥 Nombre de hoja sanitizado
             $nombreHoja = $this->sanitizarNombreHoja($suc, $nombresUsados);
             $nombresUsados[$nombreHoja] = true;
             $sheetSuc->setTitle($nombreHoja);
 
-            // Título
             $nombreSucFull = $suc->Nombre . ($suc->NumeroSucursal ? ' (N° ' . $suc->NumeroSucursal . ')' : '');
+
             $sheetSuc->setCellValue('A1', 'Informe de Ventas - ' . $nombreSucFull);
-            $sheetSuc->mergeCells('A1:F1');
+            $sheetSuc->mergeCells('A1:E1');
             $sheetSuc->getStyle('A1')->getFont()->setBold(true)->setSize(14);
             $sheetSuc->getStyle('A1')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
 
             $sheetSuc->setCellValue('A2', 'Empresa: ' . ($empresa->Nombre ?? '') .
                 '  |  Sucursal: ' . $nombreSucFull .
                 ($fechaInicial || $fechaFinal ? '  |  Del ' . ($fechaInicial ?: '...') . ' al ' . ($fechaFinal ?: '...') : ''));
-            $sheetSuc->mergeCells('A2:F2');
+            $sheetSuc->mergeCells('A2:E2');
             $sheetSuc->getStyle('A2')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
 
-            // Cabeceras
-            $headers = ['Turno', 'Producto', 'Registros', 'Unidades', 'Monto', ''];
+            $headers = ['Código', 'Producto', 'Registros', 'Unidades', 'Monto'];
             foreach ($headers as $idx => $h) {
                 $col = chr(65 + $idx);
                 $sheetSuc->setCellValue("{$col}4", $h);
             }
-            $sheetSuc->getStyle('A4:F4')->getFont()->setBold(true);
-            $sheetSuc->getStyle('A4:F4')->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN);
-            $sheetSuc->getStyle('A4:F4')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('E6F7FE');
+            $sheetSuc->getStyle('A4:E4')->getFont()->setBold(true);
+            $sheetSuc->getStyle('A4:E4')->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN);
+            $sheetSuc->getStyle('A4:E4')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('E6F7FE');
             $sheetSuc->getRowDimension(4)->setRowHeight(22);
 
             // Agrupar por turno
@@ -315,9 +279,9 @@ class InformeVentasExternasPorSucursalController extends Controller
             foreach ($porTurno as $turnoId => $turnoRegistros) {
                 $turnoNombre = $turnoId ? ($turnosMap[$turnoId] ?? 'Turno #' . $turnoId) : 'Sin turno';
 
-                // 🔥 Título del turno (merge A:F)
+                // Título del turno
                 $sheetSuc->setCellValue("A{$fila}", $turnoNombre);
-                $sheetSuc->mergeCells("A{$fila}:F{$fila}");
+                $sheetSuc->mergeCells("A{$fila}:E{$fila}");
                 $sheetSuc->getStyle("A{$fila}")->getFont()->setBold(true)->setSize(11);
                 $sheetSuc->getStyle("A{$fila}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('FFF3CD');
                 $sheetSuc->getStyle("A{$fila}")->getAlignment()->setVertical(Alignment::VERTICAL_CENTER);
@@ -329,7 +293,7 @@ class InformeVentasExternasPorSucursalController extends Controller
                 $subtotalTurnoRegistros = 0;
 
                 foreach ($turnoRegistros as $r) {
-                    $sheetSuc->setCellValue("A{$fila}", '');
+                    $sheetSuc->setCellValue("A{$fila}", $r->IdProductoMapeado);
                     $sheetSuc->setCellValue("B{$fila}", $r->producto);
                     $sheetSuc->setCellValue("C{$fila}", $r->registros);
                     $sheetSuc->setCellValue("D{$fila}", (float) $r->unidades);
@@ -339,7 +303,6 @@ class InformeVentasExternasPorSucursalController extends Controller
                     $subtotalTurnoUnidades += (float) $r->unidades;
                     $subtotalTurnoMonto += (float) $r->monto;
                     $subtotalTurnoRegistros += (int) $r->registros;
-
                     $fila++;
                 }
 
@@ -366,25 +329,18 @@ class InformeVentasExternasPorSucursalController extends Controller
             $sheetSuc->getStyle("A{$fila}:E{$fila}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('E8F5E9');
             $sheetSuc->getStyle("A{$fila}:E{$fila}")->getBorders()->getTop()->setBorderStyle(Border::BORDER_MEDIUM);
 
-            // Anchos
-            $sheetSuc->getColumnDimension('A')->setWidth(18);
+            $sheetSuc->getColumnDimension('A')->setWidth(14);
             $sheetSuc->getColumnDimension('B')->setWidth(45);
             $sheetSuc->getColumnDimension('C')->setWidth(12);
             $sheetSuc->getColumnDimension('D')->setWidth(14);
             $sheetSuc->getColumnDimension('E')->setWidth(16);
-            $sheetSuc->getColumnDimension('F')->setWidth(5);
 
-            // Formato de números
             $sheetSuc->getStyle("C5:E{$fila}")->getNumberFormat()->setFormatCode('#,##0.00');
-
-            // Congelar cabecera
             $sheetSuc->freezePane('A5');
         }
 
-        // Seleccionar la hoja RESUMEN al abrir
         $spreadsheet->setActiveSheetIndex(0);
 
-        // Descargar
         $nombreArchivo = 'InformeVentasExternasPorSucursal_' . date('Ymd_His') . '.xlsx';
 
         header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -396,32 +352,20 @@ class InformeVentasExternasPorSucursalController extends Controller
         exit();
     }
 
-    /**
-     * Sanitiza el nombre de una hoja de Excel:
-     * - Máximo 31 caracteres
-     * - Sin caracteres prohibidos: \ / ? * [ ] :
-     * - Si ya existe, agrega un sufijo numérico
-     */
     private function sanitizarNombreHoja($sucursal, array $nombresUsados): string
     {
-        // Construir nombre base
-        $base = ($sucursal->NumeroSucursal ? 'N' . $sucursal->NumeroSucursal . '-' : '') . $sucursal->Nombre;
-
-        // Quitar caracteres prohibidos
+        $base = $sucursal->Nombre;
         $base = preg_replace('/[\\\\\\/\\?\\*\\[\\]\\:]/', '', $base);
         $base = trim($base);
 
-        // Limitar a 31 caracteres
         if (strlen($base) > 31) {
             $base = substr($base, 0, 31);
         }
 
-        // Si está vacío, usar un nombre genérico
         if ($base === '') {
             $base = 'Sucursal';
         }
 
-        // Evitar duplicados
         $nombre = $base;
         $contador = 1;
         while (isset($nombresUsados[$nombre])) {
