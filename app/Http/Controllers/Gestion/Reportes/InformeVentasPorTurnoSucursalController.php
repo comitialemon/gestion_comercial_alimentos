@@ -57,7 +57,7 @@ class InformeVentasPorTurnoSucursalController extends Controller
         $turnos = $turnosQuery->get(['IdTurno', 'Nombre']);
 
         if ($turnos->isEmpty()) {
-            abort(404, 'No hay turnos configurados para esta empresa.');
+            return response()->json(['error' => 'No hay turnos configurados para esta empresa.'], 422);
         }
 
         // 3. SUCURSALES (si no hay filtro, todas las activas del cliente)
@@ -76,7 +76,7 @@ class InformeVentasPorTurnoSucursalController extends Controller
             ->get(['IdClienteSucursal', 'Nombre', 'NumeroSucursal']);
 
         if ($sucursales->isEmpty()) {
-            abort(404, 'No hay sucursales para mostrar.');
+            return response()->json(['error' => 'No hay sucursales para mostrar.'], 422);
         }
 
         $sucursalIds = $sucursales->pluck('IdClienteSucursal')->toArray();
