@@ -777,6 +777,17 @@ class BilleteraOperador extends Model
                     throw new \Exception('Billetera no encontrada.');
                 }
 
+                // 🔥 Obtener los pendientes ANTES de crear el movimiento
+                $pendientes = BilleteraMovimiento::where('IdBilletera', $billetera->IdBilletera)
+                    ->where('Tipo', 'COBRO_PENDIENTE')
+                    ->whereNull('IdMovimientoPago')
+                    ->orderBy('FechaMovimiento', 'asc')
+                    ->orderBy('IdMovimiento', 'asc')
+                    ->get();
+
+                // 🔥 Tomar el pedido del primer pendiente para asociarlo al cobro de deuda
+                $primerPedidoId = $pendientes->first()?->IdPedidoCliente;
+
                 $saldoAntes = (float) $billetera->SaldoActual;
                 $saldoDespues = $saldoAntes - $montoAplicar;
 
@@ -790,7 +801,7 @@ class BilleteraOperador extends Model
                     'Monto'                   => -$montoAplicar,
                     'SaldoAntes'              => $saldoAntes,
                     'SaldoDespues'            => $saldoDespues,
-                    'IdPedidoCliente'         => null,
+                    'IdPedidoCliente'         => $primerPedidoId, // 🔥 Antes era null
                     'IdMovimientoOrigen'      => null,
                     'Glosa'                   => $glosa,
                     'Observaciones'           => 'Liquidación de deuda pendiente por recarga',
@@ -810,13 +821,6 @@ class BilleteraOperador extends Model
                 ]);
 
                 // Marcar COBRO_PENDIENTE como liquidados (FIFO)
-                $pendientes = BilleteraMovimiento::where('IdBilletera', $billetera->IdBilletera)
-                    ->where('Tipo', 'COBRO_PENDIENTE')
-                    ->whereNull('IdMovimientoPago')
-                    ->orderBy('FechaMovimiento', 'asc')
-                    ->orderBy('IdMovimiento', 'asc')
-                    ->get();
-
                 $restante = $montoAplicar;
                 foreach ($pendientes as $pend) {
                     if ($restante <= 0) break;

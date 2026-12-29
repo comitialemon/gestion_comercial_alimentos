@@ -354,6 +354,19 @@ const subtotalPedido = (mov) => {
     return Math.max(0, total - envio)
 }
 
+// 🔥 ¿Es cobro de deuda (COBRO_ENVIO) o cobro pendiente (COBRO_PENDIENTE)?
+const esCobroEnvio = (mov) => {
+    return ['TRANSFERENCIA_OUT', 'COBRO_ENVIO', 'COBRO_PENDIENTE'].includes(mov?.Tipo)
+}
+
+// 🔥 Extraer números de guía del pedido asociado
+const guiasDelPedido = (mov) => {
+    const envios = mov?.pedido?.envios || []
+    return envios
+        .map(e => e?.NumeroGuia)
+        .filter(g => g && String(g).trim() !== '')
+}
+
 // ==================== LIFECYCLE ====================
 onMounted(() => {
     handleResize()
@@ -601,6 +614,21 @@ onUnmounted(() => {
                                         </span>
                                     </div>
                                     <p class="text-[11px] text-gray-600 mt-0.5 truncate">{{ mov.Glosa }}</p>
+
+                                    <!-- 🔥 NUEVO: Guías de los envíos para cobros de envío/pendiente -->
+                                    <div
+                                        v-if="esCobroEnvio(mov) && guiasDelPedido(mov).length > 0"
+                                        class="mt-1 flex flex-wrap gap-1.5 text-[9px]"
+                                    >
+                                        <span
+                                            v-for="(guia, idx) in guiasDelPedido(mov)"
+                                            :key="idx"
+                                            class="px-1.5 py-0.5 bg-sky-100 text-sky-700 rounded font-medium"
+                                        >
+                                            <i class="fas fa-truck text-[8px] mr-0.5"></i>
+                                            Guía: {{ guia }}
+                                        </span>
+                                    </div>
 
                                     <div v-if="tieneDesgloseEnvio(mov)" class="mt-1 flex flex-wrap gap-1.5 text-[9px]">
                                         <span class="px-1.5 py-0.5 bg-gray-100 text-gray-700 rounded">
