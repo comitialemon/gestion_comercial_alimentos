@@ -100,12 +100,30 @@ class InformeVentasExternasPorSucursalController extends Controller
 
         $sucursalIds = $sucursales->pluck('IdClienteSucursal')->map(fn($id) => (int) $id)->all();
 
-        // 3. DATOS
+        // 3. PRODUCTOS DETALLE SELECCIONADOS
+        $productosSeleccionados = $this->g()
+            ->table('impuestos_ventas_externas_productos')
+            ->where('IdCliente', $clienteId)
+            ->whereIn('IdClienteSucursal', $sucursalIds)
+            ->where('ActivoInactivo', 0)
+            ->pluck('IdProductoDetalle')
+            ->map(fn($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+
+        // 4. DATOS: SOLO desglosados (productos detalle)
         $query = $this->g()
-            ->table('impuestos_ventas_externas_importacion as i')
+            ->table('impuestos_ventas_externas_importacion_detalle as d')
+            ->join('impuestos_ventas_externas_importacion as i', 'i.IdImportacion', '=', 'd.IdImportacion')
+            ->join('inventario_productodetalle as pd', 'pd.IdProducto', '=', 'd.IdProductoDetalle')
             ->where('i.IdCliente', $clienteId)
             ->whereIn('i.IdClienteSucursal', $sucursalIds)
             ->where('i.ProductoEncontrado', 1);
+
+        if (!empty($productosSeleccionados)) {
+            $query->whereIn('d.IdProductoDetalle', $productosSeleccionados);
+        }
 
         if ($fechaInicial && $fechaFinal) {
             $query->whereBetween('i.Fecha', [$fechaInicial, $fechaFinal]);
@@ -120,17 +138,30 @@ class InformeVentasExternasPorSucursalController extends Controller
         }
 
         $datos = $query
-            ->groupBy('i.IdClienteSucursal', 'i.IdTurno', 'i.IdProductoMapeado', 'i.DescripcionMapeada')
+            ->groupBy('i.IdClienteSucursal', 'i.IdTurno', 'd.IdProductoDetalle', 'pd.Descripcion', 'pd.Codigo')
             ->selectRaw('
                 i.IdClienteSucursal,
                 i.IdTurno,
-                i.IdProductoMapeado,
-                i.DescripcionMapeada as producto,
-                COUNT(*) as registros,
-                SUM(i.Cantidad) as unidades,
-                SUM(i.PrecioNeto) as monto
+                d.IdProductoDetalle,
+                pd.Codigo as codigo,
+                pd.Descripcion as producto,
+                SUM(d.CantidadTotal) as unidades,
+                SUM(
+                    CASE 
+                        WHEN i.Cantidad > 0 
+                        THEN (d.CantidadTotal / NULLIF((
+                            SELECT SUM(d2.Porcion * i2.Cantidad) 
+                            FROM impuestos_ventas_externas_importacion_detalle d2 
+                            JOIN impuestos_ventas_externas_importacion i2 ON i2.IdImportacion = d2.IdImportacion
+                            WHERE d2.IdImportacion = d.IdImportacion
+                        ), 0)) * i.PrecioNeto
+                        ELSE 0
+                    END
+                ) as monto
             ')
-            ->orderBy('i.DescripcionMapeada')
+            ->orderBy('i.IdClienteSucursal')
+            ->orderBy('i.IdTurno')
+            ->orderBy('pd.Descripcion')
             ->get();
 
         // Agrupar por sucursal
@@ -146,7 +177,7 @@ class InformeVentasExternasPorSucursalController extends Controller
             ->pluck('Nombre', 'IdTurno')
             ->all();
 
-        // 4. SPREADSHEET
+        // 5. SPREADSHEET
         $spreadsheet = new Spreadsheet();
 
         // ====================================================
@@ -155,7 +186,7 @@ class InformeVentasExternasPorSucursalController extends Controller
         $sheetResumen = $spreadsheet->getActiveSheet();
         $sheetResumen->setTitle('RESUMEN');
 
-        $sheetResumen->setCellValue('A1', 'Informe de Ventas Externas - RESUMEN GENERAL');
+        $sheetResumen->setCellValue('A1', 'Informe de Ventas Externas - RESUMEN GENERAL (Productos Detalle)');
         $sheetResumen->mergeCells('A1:D1');
         $sheetResumen->getStyle('A1')->getFont()->setBold(true)->setSize(14);
         $sheetResumen->getStyle('A1')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
@@ -165,11 +196,13 @@ class InformeVentasExternasPorSucursalController extends Controller
         $sheetResumen->mergeCells('A2:D2');
         $sheetResumen->getStyle('A2')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
 
-        // Cabeceras dinámicas: Producto | [Sucursal 1: Unidades | Monto] | [Sucursal 2: Unidades | Monto] | ... | TOTAL: Unidades | Monto
-        $col = 1; // A
-        $sheetResumen->setCellValue($this->colLetter($col) . '4', 'Producto');
+        // Cabeceras
+        $col = 1;
+        $sheetResumen->setCellValue($this->colLetter($col) . '4', 'Código');
+        $sheetResumen->setCellValue($this->colLetter($col + 1) . '4', 'Producto Detalle');
+        $sheetResumen->mergeCells($this->colLetter($col + 1) . '4:' . $this->colLetter($col + 1) . '5');
         $sheetResumen->mergeCells($this->colLetter($col) . '4:' . $this->colLetter($col) . '5');
-        $col++;
+        $col += 2;
 
         $sucursalesConDatos = [];
         foreach ($sucursales as $suc) {
@@ -189,7 +222,6 @@ class InformeVentasExternasPorSucursalController extends Controller
             $col += 2;
         }
 
-        // Columna TOTAL al final
         $colTotalUni = $this->colLetter($col);
         $colTotalMon = $this->colLetter($col + 1);
         $sheetResumen->setCellValue($colTotalUni . '4', 'TOTAL');
@@ -199,7 +231,6 @@ class InformeVentasExternasPorSucursalController extends Controller
 
         $colFinTotal = $colTotalMon;
 
-        // Estilo cabeceras
         $sheetResumen->getStyle("A4:{$colFinTotal}5")->getFont()->setBold(true);
         $sheetResumen->getStyle("A4:{$colFinTotal}5")->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN);
         $sheetResumen->getStyle("A4:{$colFinTotal}5")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('E6F7FE');
@@ -207,13 +238,14 @@ class InformeVentasExternasPorSucursalController extends Controller
         $sheetResumen->getRowDimension(4)->setRowHeight(22);
         $sheetResumen->getRowDimension(5)->setRowHeight(20);
 
-        // Armar filas por producto
+        // Agrupar productos global
         $productosGlobal = [];
         foreach ($datos as $d) {
-            $idProd = $d->IdProductoMapeado ?? 0;
+            $idProd = $d->IdProductoDetalle;
             if (!isset($productosGlobal[$idProd])) {
                 $productosGlobal[$idProd] = [
-                    'producto' => $d->producto,
+                    'codigo'    => $d->codigo,
+                    'producto'  => $d->producto,
                     'sucursales' => [],
                     'total_unidades' => 0,
                     'total_monto' => 0,
@@ -242,9 +274,10 @@ class InformeVentasExternasPorSucursalController extends Controller
         $totGlobalMonto = 0;
 
         foreach ($productosGlobal as $prod) {
-            $sheetResumen->setCellValue("A{$fila}", $prod['producto']);
+            $sheetResumen->setCellValue("A{$fila}", $prod['codigo']);
+            $sheetResumen->setCellValue("B{$fila}", $prod['producto']);
 
-            $c = 2; // B
+            $c = 3;
             foreach ($sucursalesConDatos as $suc) {
                 $sucId = (int) $suc->IdClienteSucursal;
                 $u = $prod['sucursales'][$sucId]['unidades'] ?? 0;
@@ -271,9 +304,9 @@ class InformeVentasExternasPorSucursalController extends Controller
             $fila++;
         }
 
-        // Fila TOTAL
         $sheetResumen->setCellValue("A{$fila}", 'TOTAL');
-        $c = 2;
+        $sheetResumen->mergeCells("A{$fila}:B{$fila}");
+        $c = 3;
         foreach ($sucursalesConDatos as $suc) {
             $sucId = (int) $suc->IdClienteSucursal;
             $sheetResumen->setCellValue($this->colLetter($c) . $fila, $totSucUnidades[$sucId]);
@@ -290,17 +323,17 @@ class InformeVentasExternasPorSucursalController extends Controller
         $sheetResumen->getStyle("A{$fila}:{$colFinTotal}{$fila}")->getBorders()->getTop()->setBorderStyle(Border::BORDER_MEDIUM);
         $sheetResumen->getStyle("A{$fila}:{$colFinTotal}{$fila}")->getBorders()->getBottom()->setBorderStyle(Border::BORDER_MEDIUM);
 
-        // Anchos
-        $sheetResumen->getColumnDimension('A')->setWidth(45);
+        $sheetResumen->getColumnDimension('A')->setWidth(15);
+        $sheetResumen->getColumnDimension('B')->setWidth(45);
         $colCount = $col + 2;
-        for ($i = 2; $i < $colCount; $i++) {
+        for ($i = 3; $i < $colCount; $i++) {
             $sheetResumen->getColumnDimension($this->colLetter($i))->setWidth(14);
         }
 
-        $sheetResumen->freezePane('B6');
+        $sheetResumen->freezePane('C6');
 
         // ====================================================
-        // HOJAS POR SUCURSAL (con turnos y productos)
+        // HOJAS POR SUCURSAL
         // ====================================================
         $nombresUsados = ['RESUMEN' => true];
 
@@ -327,7 +360,7 @@ class InformeVentasExternasPorSucursalController extends Controller
             $sheetSuc->mergeCells('A2:D2');
             $sheetSuc->getStyle('A2')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
 
-            $headers = ['Código', 'Producto', 'Unidades', 'Monto'];
+            $headers = ['Código', 'Producto Detalle', 'Unidades', 'Monto'];
             foreach ($headers as $idx => $h) {
                 $sheetSuc->setCellValue($this->colLetter($idx + 1) . '4', $h);
             }
@@ -349,7 +382,6 @@ class InformeVentasExternasPorSucursalController extends Controller
             foreach ($porTurno as $turnoId => $turnoRegistros) {
                 $turnoNombre = $turnoId ? ($turnosMap[$turnoId] ?? 'Turno #' . $turnoId) : 'Sin turno';
 
-                // Título del turno
                 $sheetSuc->setCellValue("A{$filaSuc}", $turnoNombre);
                 $sheetSuc->mergeCells("A{$filaSuc}:D{$filaSuc}");
                 $sheetSuc->getStyle("A{$filaSuc}")->getFont()->setBold(true)->setSize(11);
@@ -362,7 +394,7 @@ class InformeVentasExternasPorSucursalController extends Controller
                 $subtotalTurnoMonto = 0;
 
                 foreach ($turnoRegistros as $r) {
-                    $sheetSuc->setCellValue("A{$filaSuc}", $r->IdProductoMapeado);
+                    $sheetSuc->setCellValue("A{$filaSuc}", $r->codigo);
                     $sheetSuc->setCellValue("B{$filaSuc}", $r->producto);
                     $sheetSuc->setCellValue("C{$filaSuc}", (float) $r->unidades);
                     $sheetSuc->setCellValue("D{$filaSuc}", (float) $r->monto);
@@ -373,7 +405,6 @@ class InformeVentasExternasPorSucursalController extends Controller
                     $filaSuc++;
                 }
 
-                // Subtotal del turno
                 $sheetSuc->setCellValue("B{$filaSuc}", 'Subtotal ' . $turnoNombre);
                 $sheetSuc->setCellValue("C{$filaSuc}", $subtotalTurnoUnidades);
                 $sheetSuc->setCellValue("D{$filaSuc}", $subtotalTurnoMonto);
@@ -385,7 +416,6 @@ class InformeVentasExternasPorSucursalController extends Controller
                 $subtotalSucMonto += $subtotalTurnoMonto;
             }
 
-            // Total de la sucursal
             $sheetSuc->setCellValue("B{$filaSuc}", 'TOTAL ' . $nombreSucFull);
             $sheetSuc->setCellValue("C{$filaSuc}", $subtotalSucUnidades);
             $sheetSuc->setCellValue("D{$filaSuc}", $subtotalSucMonto);
@@ -393,7 +423,7 @@ class InformeVentasExternasPorSucursalController extends Controller
             $sheetSuc->getStyle("A{$filaSuc}:D{$filaSuc}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('E8F5E9');
             $sheetSuc->getStyle("A{$filaSuc}:D{$filaSuc}")->getBorders()->getTop()->setBorderStyle(Border::BORDER_MEDIUM);
 
-            $sheetSuc->getColumnDimension('A')->setWidth(14);
+            $sheetSuc->getColumnDimension('A')->setWidth(15);
             $sheetSuc->getColumnDimension('B')->setWidth(45);
             $sheetSuc->getColumnDimension('C')->setWidth(14);
             $sheetSuc->getColumnDimension('D')->setWidth(16);
@@ -404,7 +434,7 @@ class InformeVentasExternasPorSucursalController extends Controller
 
         $spreadsheet->setActiveSheetIndex(0);
 
-        $nombreArchivo = 'InformeVentasExternasPorSucursal_' . date('Ymd_His') . '.xlsx';
+        $nombreArchivo = 'InformeVentasExternasPorSucursalDetalle_' . date('Ymd_His') . '.xlsx';
 
         header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
         header('Content-Disposition: attachment;filename="' . $nombreArchivo . '"');
