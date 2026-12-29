@@ -485,6 +485,8 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
                 Route::get('/', [VentaExternaImportacionController::class, 'index'])->name('gestion.ventas-externas-importacion.index');
                 Route::post('/importar', [VentaExternaImportacionController::class, 'importar'])->name('gestion.ventas-externas-importacion.importar');
                 Route::get('/descargar-revision', [VentaExternaImportacionController::class, 'descargarRevision'])->name('gestion.ventas-externas-importacion.descargar-revision');
+                Route::get('/recibo', [VentaExternaImportacionController::class, 'descargarReciboPdf'])
+                    ->name('gestion.ventas-externas-importacion.recibo');  
             });
             Route::prefix('informe-ventas-externas-por-sucursal')->group(function () {
                 Route::get('/', [InformeVentasExternasPorSucursalController::class, 'index'])
@@ -500,6 +502,7 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
                     ->name('gestion.informe-productos-seleccionados.guardar');
                 Route::post('/exportar', [InformeProductosSeleccionadosController::class, 'exportarExcel'])
                     ->name('gestion.informe-productos-seleccionados.exportar');
+
             });
         });
 

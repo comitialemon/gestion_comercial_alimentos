@@ -716,4 +716,191 @@ class VentaExternaImportacionController extends Controller
         $writer->save('php://output');
         exit();
     }
+    /**
+     * Descargar recibo PDF de la importación
+     * Usa el ArchivoOrigen + FechaImportacion de la última importación
+     */
+    public function descargarReciboPdf(Request $request)
+    {
+        set_time_limit(0);
+
+        $archivoOrigen = $request->query('archivo');
+        if (!$archivoOrigen) {
+            abort(404, 'No se especificó archivo');
+        }
+
+        $clienteId  = (int) session('cliente_id');
+        $sucursalId = (int) session('cliente_sucursal_id');
+        $operadorId = (int) session('operador_id');
+
+        // Datos de la importación
+        $resumen = $this->g()
+            ->table('impuestos_ventas_externas_importacion')
+            ->where('IdCliente', $clienteId)
+            ->where('IdClienteSucursal', $sucursalId)
+            ->where('ArchivoOrigen', $archivoOrigen)
+            ->selectRaw('
+                COUNT(*) as total_registros,
+                SUM(Cantidad) as total_cantidad,
+                SUM(PrecioNeto) as total_monto,
+                MIN(FechaImportacion) as fecha_importacion
+            ')
+            ->first();
+
+        if (!$resumen || !$resumen->total_registros) {
+            abort(404, 'No se encontró la importación');
+        }
+
+        $operador = $this->g()
+            ->table('todos_operador as o')
+            ->join('todos_identificador as i', 'o.IdIdentificador', '=', 'i.IdIdentificador')
+            ->where('o.IdOperador', $operadorId)
+            ->first(['o.Iniciales', 'i.Nombre as NombreCompleto', 'i.CI_NIT']);
+
+        $empresa = $this->g()
+            ->table('todos_cliente')
+            ->where('IdCliente', $clienteId)
+            ->first(['Nombre', 'NIT']);
+
+        $sucursal = $this->g()
+            ->table('todos_cliente_sucursal')
+            ->where('IdClienteSucursal', $sucursalId)
+            ->first(['Nombre', 'NumeroSucursal']);
+
+        $turnoNombre = session('turno_nombre');
+
+        $porTurno = $this->g()
+            ->table('impuestos_ventas_externas_importacion as i')
+            ->leftJoin('todos_turno as t', 't.IdTurno', '=', 'i.IdTurno')
+            ->where('i.IdCliente', $clienteId)
+            ->where('i.IdClienteSucursal', $sucursalId)
+            ->where('i.ArchivoOrigen', $archivoOrigen)
+            ->groupBy('i.IdTurno', 't.Nombre')
+            ->selectRaw('
+                i.IdTurno,
+                t.Nombre as turno,
+                COUNT(*) as registros,
+                SUM(i.Cantidad) as unidades,
+                SUM(i.PrecioNeto) as monto
+            ')
+            ->orderBy('t.Nombre')
+            ->get();
+
+        // ====================================================
+        // CONSTRUIR PDF (TCPDF)
+        // ====================================================
+        $pdf = new \TCPDF('P', 'mm', array(80, 200));
+        $pdf->setPrintHeader(false);
+        $pdf->setPrintFooter(false);
+        $pdf->SetMargins(4, 4, 4);
+        $pdf->SetAutoPageBreak(true, 5);
+        $pdf->AddPage();
+
+        $x = 4;
+        $y = 4;
+        $w = 72;
+
+        // Encabezado
+        $pdf->SetFont('helvetica', 'B', 10);
+        $pdf->SetXY($x, $y);
+        $pdf->Cell($w, 5, $empresa->Nombre ?? '', 0, 1, 'C');
+        $y += 5;
+
+        $pdf->SetFont('helvetica', '', 8);
+        $pdf->SetXY($x, $y);
+        $pdf->Cell($w, 4, 'SUCURSAL: ' . ($sucursal->Nombre ?? ''), 0, 1, 'C');
+        $y += 4;
+
+        $pdf->SetXY($x, $y);
+        $pdf->Cell($w, 4, 'RECIBO DE IMPORTACION DE VENTAS EXTERNAS', 0, 1, 'C');
+        $y += 5;
+
+        $pdf->SetFont('helvetica', '', 7);
+        $pdf->SetXY($x, $y);
+        $pdf->Cell($w, 4, 'Fecha: ' . date('d/m/Y H:i:s', strtotime($resumen->fecha_importacion)), 0, 1, 'L');
+        $y += 4;
+
+        $pdf->SetXY($x, $y);
+        $pdf->Cell($w, 4, 'Archivo: ' . $archivoOrigen, 0, 1, 'L');
+        $y += 4;
+
+        $pdf->SetXY($x, $y);
+        $pdf->Cell($w, 4, 'Turno: ' . ($turnoNombre ?: 'No aplica'), 0, 1, 'L');
+        $y += 4;
+
+        $pdf->SetXY($x, $y);
+        $pdf->Cell($w, 4, 'Importado por: ' . ($operador->NombreCompleto ?? $operador->Iniciales ?? ''), 0, 1, 'L');
+        $y += 4;
+
+        $pdf->SetXY($x, $y);
+        $pdf->Cell($w, 4, 'CI/NIT: ' . ($operador->CI_NIT ?? ''), 0, 1, 'L');
+        $y += 5;
+
+        $pdf->SetXY($x, $y);
+        $pdf->Cell($w, 1, '________________________________________', 0, 1, 'C');
+        $y += 3;
+
+        // Resumen general
+        $pdf->SetFont('helvetica', 'B', 8);
+        $pdf->SetXY($x, $y);
+        $pdf->Cell($w, 4, 'RESUMEN GENERAL', 0, 1, 'L');
+        $y += 5;
+
+        $pdf->SetFont('helvetica', '', 8);
+        $pdf->SetXY($x, $y);
+        $pdf->Cell($w, 4, 'Registros importados: ' . number_format($resumen->total_registros, 0, ',', '.'), 0, 1, 'L');
+        $y += 4;
+
+        $pdf->SetXY($x, $y);
+        $pdf->Cell($w, 4, 'Unidades totales: ' . number_format($resumen->total_cantidad, 0, ',', '.'), 0, 1, 'L');
+        $y += 4;
+
+        $pdf->SetXY($x, $y);
+        $pdf->Cell($w, 4, 'Monto total: Bs ' . number_format($resumen->total_monto, 2, '.', ','), 0, 1, 'L');
+        $y += 6;
+
+        $pdf->SetXY($x, $y);
+        $pdf->Cell($w, 1, '________________________________________', 0, 1, 'C');
+        $y += 3;
+
+        // Por turno
+        if ($porTurno->isNotEmpty()) {
+            $pdf->SetFont('helvetica', 'B', 8);
+            $pdf->SetXY($x, $y);
+            $pdf->Cell($w, 4, 'DETALLE POR TURNO', 0, 1, 'L');
+            $y += 5;
+
+            $pdf->SetFont('helvetica', '', 7);
+            foreach ($porTurno as $t) {
+                $nombreTurno = $t->turno ?: 'Sin turno';
+                $pdf->SetXY($x, $y);
+                $pdf->Cell($w, 4, $nombreTurno, 0, 1, 'L');
+                $y += 4;
+
+                $pdf->SetXY($x + 3, $y);
+                $pdf->Cell($w - 3, 4, 'Registros: ' . number_format($t->registros, 0, ',', '.') .
+                    ' | Unidades: ' . number_format($t->unidades, 0, ',', '.') .
+                    ' | Monto: Bs ' . number_format($t->monto, 2, '.', ','), 0, 1, 'L');
+                $y += 5;
+            }
+        }
+
+        $y += 2;
+        $pdf->SetXY($x, $y);
+        $pdf->Cell($w, 1, '________________________________________', 0, 1, 'C');
+        $y += 3;
+
+        $pdf->SetFont('helvetica', '', 6);
+        $pdf->SetXY($x, $y);
+        $pdf->MultiCell($w, 3, 'Este recibo confirma la importación de ventas externas en el sistema. ' .
+            'Cualquier duda contacte al administrador.', 0, 'C');
+        $y = $pdf->GetY() + 3;
+
+        $pdf->SetXY($x, $y);
+        $pdf->Cell($w, 4, 'Generado: ' . date('d/m/Y H:i:s'), 0, 1, 'C');
+
+        $nombrePdf = 'ReciboImportacion_' . date('Ymd_His') . '.pdf';
+        $pdf->Output($nombrePdf, 'I');
+        exit();
+    }
 }

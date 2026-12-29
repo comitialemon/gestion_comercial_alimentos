@@ -72,7 +72,6 @@ const importar = async () => {
 
         resultado.value = data
         if (data.success) {
-            // Actualizar la lista de recientes SIN recargar la página
             const nombreSubido = archivo.value?.name
             if (nombreSubido) {
                 const existenteIdx = recientes.value.findIndex(r => r.ArchivoOrigen === nombreSubido)
@@ -86,6 +85,10 @@ const importar = async () => {
                         fecha_importacion: new Date().toISOString(),
                     })
                 }
+
+                // 🔥 Abrir recibo PDF en nueva pestaña
+                const urlRecibo = `/gestion/impuestos/ventas-externas-importacion/recibo?archivo=${encodeURIComponent(nombreSubido)}`
+                window.open(urlRecibo, '_blank')
             }
             limpiarArchivo()
         } else {
