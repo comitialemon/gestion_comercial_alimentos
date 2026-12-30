@@ -3,7 +3,6 @@
 namespace App\Http\Controllers\Gestion\Impuestos;
 
 use App\Http\Controllers\Controller;
-use App\Models\Gestion\Impuestos\VentaExternaProductoConfig;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
@@ -17,16 +16,11 @@ class InformeProductosSeleccionadosController extends Controller
 {
     private function g() { return DB::connection('mysql_gestion_comercial_alimentos'); }
 
-    /**
-     * Vista principal: muestra todos los productos detalle
-     * con checkboxes, cargando los que ya están guardados en la config
-     */
     public function index()
     {
         $clienteId  = (int) session('cliente_id');
         $sucursalId = (int) session('cliente_sucursal_id');
 
-        // Productos detalle del cliente
         $productosDetalle = $this->g()
             ->table('inventario_productodetalle')
             ->where('IdCliente', $clienteId)
@@ -40,14 +34,14 @@ class InformeProductosSeleccionadosController extends Controller
             ])
             ->values();
 
-        // Seleccionados actuales (configuración guardada)
+        // 🔥 Seleccionados de la EMPRESA (no de la sucursal)
         $seleccionados = $this->g()
             ->table('impuestos_ventas_externas_productos')
             ->where('IdCliente', $clienteId)
-            ->where('IdClienteSucursal', $sucursalId)
             ->where('ActivoInactivo', 0)
             ->pluck('IdProductoDetalle')
             ->map(fn($id) => (int) $id)
+            ->unique()
             ->values()
             ->all();
 
@@ -59,10 +53,6 @@ class InformeProductosSeleccionadosController extends Controller
         ]);
     }
 
-    /**
-     * Guardar la selección de productos
-     * Recibe array de IDs seleccionados y reemplaza la config actual
-     */
     public function guardarSeleccion(Request $request)
     {
         $request->validate([
@@ -71,18 +61,16 @@ class InformeProductosSeleccionadosController extends Controller
         ]);
 
         $clienteId  = (int) session('cliente_id');
-        $sucursalId = (int) session('cliente_sucursal_id');
         $operadorId = (int) session('operador_id');
         $productos  = $request->productos ?? [];
 
         try {
             DB::beginTransaction();
 
-            // 🔥 Desactivar todos los actuales de esta sucursal
+            // 🔥 Desactivar todos los actuales de la EMPRESA
             $this->g()
                 ->table('impuestos_ventas_externas_productos')
                 ->where('IdCliente', $clienteId)
-                ->where('IdClienteSucursal', $sucursalId)
                 ->where('ActivoInactivo', 0)
                 ->update([
                     'ActivoInactivo' => 1,
@@ -90,24 +78,21 @@ class InformeProductosSeleccionadosController extends Controller
                     'FechaActualiza' => now(),
                 ]);
 
-            // 🔥 Activar/insertar los seleccionados
             if (!empty($productos)) {
                 $ahora = now();
                 $existentes = $this->g()
                     ->table('impuestos_ventas_externas_productos')
                     ->where('IdCliente', $clienteId)
-                    ->where('IdClienteSucursal', $sucursalId)
                     ->whereIn('IdProductoDetalle', $productos)
                     ->pluck('IdProductoDetalle')
                     ->map(fn($id) => (int) $id)
                     ->all();
 
-                // Los que ya existían → reactivar
+                // Reactivar existentes
                 if (!empty($existentes)) {
                     $this->g()
                         ->table('impuestos_ventas_externas_productos')
                         ->where('IdCliente', $clienteId)
-                        ->where('IdClienteSucursal', $sucursalId)
                         ->whereIn('IdProductoDetalle', $existentes)
                         ->update([
                             'ActivoInactivo' => 0,
@@ -116,13 +101,12 @@ class InformeProductosSeleccionadosController extends Controller
                         ]);
                 }
 
-                // Los que no existían → insertar
+                // Insertar nuevos
                 $nuevos = array_diff($productos, $existentes);
                 $insertar = [];
                 foreach ($nuevos as $idProducto) {
                     $insertar[] = [
                         'IdCliente' => $clienteId,
-                        'IdClienteSucursal' => $sucursalId,
                         'IdProductoDetalle' => (int) $idProducto,
                         'ActivoInactivo' => 0,
                         'IdOperadorConfigura' => $operadorId,
@@ -140,7 +124,7 @@ class InformeProductosSeleccionadosController extends Controller
 
             return response()->json([
                 'success' => true,
-                'mensaje' => 'Selección guardada correctamente',
+                'mensaje' => 'Selección guardada correctamente (aplica a todas las sucursales)',
                 'total'   => count($productos),
             ]);
 
@@ -154,9 +138,6 @@ class InformeProductosSeleccionadosController extends Controller
         }
     }
 
-    /**
-     * Exportar el informe en Excel de los productos seleccionados en la config
-     */
     public function exportarExcel(Request $request)
     {
         set_time_limit(0);
@@ -166,19 +147,19 @@ class InformeProductosSeleccionadosController extends Controller
             'fecha_final' => 'nullable|date|after_or_equal:fecha_inicial',
         ]);
 
-        $clienteId   = (int) session('cliente_id');
-        $sucursalId  = (int) session('cliente_sucursal_id');
+        $clienteId    = (int) session('cliente_id');
+        $sucursalId   = (int) session('cliente_sucursal_id');
         $fechaInicial = $request->fecha_inicial;
         $fechaFinal   = $request->fecha_final;
 
-        // 🔥 Obtener productos seleccionados de la config
+        // 🔥 Seleccionados de la EMPRESA
         $productos = $this->g()
             ->table('impuestos_ventas_externas_productos')
             ->where('IdCliente', $clienteId)
-            ->where('IdClienteSucursal', $sucursalId)
             ->where('ActivoInactivo', 0)
             ->pluck('IdProductoDetalle')
             ->map(fn($id) => (int) $id)
+            ->unique()
             ->values()
             ->all();
 
@@ -188,7 +169,7 @@ class InformeProductosSeleccionadosController extends Controller
             ], 422);
         }
 
-        // 🔥 Query con los productos seleccionados
+        // Query con los productos seleccionados (de la sucursal actual)
         $query = $this->g()
             ->table('impuestos_ventas_externas_importacion_detalle as d')
             ->join('impuestos_ventas_externas_importacion as i', 'i.IdImportacion', '=', 'd.IdImportacion')
@@ -235,7 +216,7 @@ class InformeProductosSeleccionadosController extends Controller
             ], 422);
         }
 
-        // 🔥 Excel
+        // Excel
         $spreadsheet = new Spreadsheet();
         $worksheet = $spreadsheet->getActiveSheet();
 
@@ -251,8 +232,7 @@ class InformeProductosSeleccionadosController extends Controller
 
         $headers = ['Código', 'Producto Detalle', 'Registros', 'Cantidad Total', 'Unidades por Porción', 'Monto'];
         foreach ($headers as $idx => $h) {
-            $col = chr(65 + $idx);
-            $worksheet->setCellValue("{$col}4", $h);
+            $worksheet->setCellValue(chr(65 + $idx) . '4', $h);
         }
         $worksheet->getStyle('A4:F4')->getFont()->setBold(true);
         $worksheet->getStyle('A4:F4')->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN);

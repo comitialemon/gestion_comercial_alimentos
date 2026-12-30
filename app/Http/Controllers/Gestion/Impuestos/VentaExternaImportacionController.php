@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use App\Models\Gestion\Impuestos\VentaExternaImportacionDetalle;
-
+use App\Services\Impuestos\VentaExternaReporteService;
 class VentaExternaImportacionController extends Controller
 {
     private function g() { return DB::connection('mysql_gestion_comercial_alimentos'); }
@@ -127,7 +127,7 @@ class VentaExternaImportacionController extends Controller
                 }
             }
 
-            // 🔥 PRECARGA 1: claves existentes para duplicados
+            // PRECARGA 1: claves existentes para duplicados
             $existentes = $this->g()
                 ->table('impuestos_ventas_externas_importacion')
                 ->where('IdCliente', $clienteId)
@@ -138,7 +138,7 @@ class VentaExternaImportacionController extends Controller
                 ->flip()
                 ->all();
 
-            // 🔥 PRECARGA 2: catálogo de productos de venta (código → id + nombre)
+            // PRECARGA 2: catálogo de productos de venta
             $productosPorCodigo = $this->g()
                 ->table('inventario_relacion_ventainventario')
                 ->where('IdCliente', $clienteId)
@@ -152,7 +152,7 @@ class VentaExternaImportacionController extends Controller
                 ])
                 ->all();
 
-            // 🔥 PRECARGA 3: composiciones de TODOS los productos
+            // PRECARGA 3: composiciones de TODOS los productos
             $composiciones = [];
             $composicionesRaw = $this->g()
                 ->table('inventario_relacion_ventainventario_detalle as d')
@@ -169,35 +169,12 @@ class VentaExternaImportacionController extends Controller
             }
             unset($composicionesRaw);
 
-            // 🔥 PRECARGA 4: nombres de todos los productos detalle
+            // PRECARGA 4: nombres de todos los productos detalle
             $nombresDetalle = $this->g()
                 ->table('inventario_productodetalle')
                 ->where('IdCliente', $clienteId)
                 ->pluck('Descripcion', 'IdProducto')
                 ->all();
-
-            // 🔥 PRECARGA 5: selección de productos detalle para filtrar
-            $productosDetalleSeleccionados = $this->g()
-                ->table('impuestos_ventas_externas_productos')
-                ->where('IdCliente', $clienteId)
-                ->where('IdClienteSucursal', $sucursalId)
-                ->where('ActivoInactivo', 0)
-                ->pluck('IdProductoDetalle')
-                ->map(fn($id) => (int) $id)
-                ->all();
-
-            // 🔥 PRECARGA 6: productos venta que contienen al menos un detalle seleccionado
-            $productosVentaRelacionados = [];
-            if (!empty($productosDetalleSeleccionados)) {
-                $productosVentaRelacionados = $this->g()
-                    ->table('inventario_relacion_ventainventario_detalle')
-                    ->whereIn('IdProducto', $productosDetalleSeleccionados)
-                    ->pluck('IdDetalleProducto')
-                    ->map(fn($id) => (int) $id)
-                    ->unique()
-                    ->values()
-                    ->all();
-            }
 
             $registros = [];
             $ahora = now();
@@ -208,7 +185,6 @@ class VentaExternaImportacionController extends Controller
             $encontrados = 0;
             $noEncontrados = 0;
             $desglosados = 0;
-            $descartadosPorFiltro = 0;
 
             $desglosesPendientes = [];
 
@@ -259,15 +235,6 @@ class VentaExternaImportacionController extends Controller
                 $descripcionMapeada = $mapeo['nombre'] ?? null;
 
                 if ($productoEncontrado) $encontrados++; else $noEncontrados++;
-
-                // 🔥 FILTRO AUTOMÁTICO: si hay selección configurada, descartar los que no aportan
-                if (!empty($productosDetalleSeleccionados)) {
-                    $aportaAlFiltro = $idProductoMapeado && in_array($idProductoMapeado, $productosVentaRelacionados, true);
-                    if (!$aportaAlFiltro) {
-                        $descartadosPorFiltro++;
-                        continue;
-                    }
-                }
 
                 $registros[] = [
                     'IdCliente'                => $clienteId,
@@ -349,7 +316,7 @@ class VentaExternaImportacionController extends Controller
                 }
             }
 
-            // Insertar detalles de composición
+            // Insertar TODOS los detalles de composición (sin filtrar)
             if (!empty($desglosesPendientes)) {
                 $detallesInsertar = [];
 
@@ -358,11 +325,6 @@ class VentaExternaImportacionController extends Controller
                     if (!$idImportacion) continue;
 
                     foreach ($d['composicion'] as $comp) {
-                        // 🔥 Si hay selección, solo insertar componentes seleccionados
-                        if (!empty($productosDetalleSeleccionados) && !in_array($comp['id_producto'], $productosDetalleSeleccionados, true)) {
-                            continue;
-                        }
-
                         $cantidadTotal = $comp['porcion'] * $d['cantidad'];
                         if ($cantidadTotal <= 0) continue;
 
@@ -393,7 +355,6 @@ class VentaExternaImportacionController extends Controller
                 'encontrados'    => $encontrados,
                 'no_encontrados' => $noEncontrados,
                 'desglosados'    => $desglosados,
-                'filtrados'      => $descartadosPorFiltro,  // 🔥 NUEVO: cuántos se descartaron por filtro
                 'turno'          => $turnoValido->Nombre ?? null,
             ]);
 
@@ -468,439 +429,43 @@ class VentaExternaImportacionController extends Controller
      * Descargar Excel de revisión: códigos encontrados vs no encontrados
      * + componentes desglosados de cada producto
      */
-    public function descargarRevision()
+    public function descargarRevision(Request $request, VentaExternaReporteService $service)
     {
-        set_time_limit(0);
-
-        $clienteId  = (int) session('cliente_id');
-        $sucursalId = (int) session('cliente_sucursal_id');
-
-        // ====================================================
-        // 1. DATOS PARA TABLA 1: productos + componentes
-        // ====================================================
-        $productos = $this->g()
-            ->table('impuestos_ventas_externas_importacion')
-            ->where('IdCliente', $clienteId)
-            ->where('IdClienteSucursal', $sucursalId)
-            ->groupBy('CodigoProducto', 'NombreProducto', 'ProductoEncontrado', 'IdProductoMapeado', 'DescripcionMapeada')
-            ->selectRaw('
-                CodigoProducto as codigo,
-                NombreProducto as nombre_excel,
-                ProductoEncontrado,
-                IdProductoMapeado,
-                DescripcionMapeada as nombre_catalogo,
-                COUNT(*) as total_registros,
-                SUM(Cantidad) as total_cantidad,
-                SUM(PrecioNeto) as total_monto
-            ')
-            ->orderBy('ProductoEncontrado')
-            ->orderBy('CodigoProducto')
-            ->get();
-
-        $componentesPorProducto = $this->g()
-            ->table('impuestos_ventas_externas_importacion_detalle as d')
-            ->join('impuestos_ventas_externas_importacion as i', 'i.IdImportacion', '=', 'd.IdImportacion')
-            ->where('i.IdCliente', $clienteId)
-            ->where('i.IdClienteSucursal', $sucursalId)
-            ->whereNotNull('i.IdProductoMapeado')
-            ->groupBy('i.IdProductoMapeado', 'd.IdProductoDetalle', 'd.DescripcionProductoDetalle')
-            ->selectRaw('
-                i.IdProductoMapeado,
-                d.IdProductoDetalle,
-                d.DescripcionProductoDetalle,
-                SUM(d.CantidadTotal) as total_unidades,
-                COUNT(DISTINCT d.IdImportacion) as total_ventas,
-                MAX(d.Porcion) as porcion
-            ')
-            ->orderBy('d.IdProductoDetalle')
-            ->get()
-            ->groupBy('IdProductoMapeado');
-
-        // ====================================================
-        // 2. DATOS PARA TABLA 2: resumen por componente
-        // ====================================================
-        $resumenComponentes = $this->g()
-            ->table('impuestos_ventas_externas_importacion_detalle as d')
-            ->join('impuestos_ventas_externas_importacion as i', 'i.IdImportacion', '=', 'd.IdImportacion')
-            ->where('i.IdCliente', $clienteId)
-            ->where('i.IdClienteSucursal', $sucursalId)
-            ->groupBy('d.IdProductoDetalle', 'd.DescripcionProductoDetalle')
-            ->selectRaw('
-                d.IdProductoDetalle as id_producto,
-                d.DescripcionProductoDetalle as nombre,
-                SUM(d.CantidadTotal) as total_unidades,
-                COUNT(DISTINCT d.IdImportacion) as total_registros,
-                COUNT(DISTINCT i.IdProductoMapeado) as total_productos_padre
-            ')
-            ->orderBy('d.DescripcionProductoDetalle')
-            ->get();
-
-        // ====================================================
-        // 3. CONSTRUIR EXCEL
-        // ====================================================
-        $spreadsheet = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
-        $worksheet = $spreadsheet->getActiveSheet();
-
-        // Título
-        $worksheet->setCellValue('A1', 'Revisión de códigos importados vs catálogo');
-        $worksheet->mergeCells('A1:E1');
-        $worksheet->getStyle('A1')->getFont()->setBold(true)->setSize(14);
-        $worksheet->getStyle('A1')->getAlignment()->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_CENTER);
-
-        // ====================================================
-        // TABLA 1: Productos + Componentes (columnas reducidas)
-        // ====================================================
-        // A: Código | B: Nombre | C: Nombre Catálogo | D: Unidades Vendidas | E: Monto | F: ¿Tiene comp? -> lo quitamos
-        // Nueva estructura: A: Código | B: Nombre (Excel) | C: Nombre Catálogo | D: Unidades Vendidas | E: Monto | F: Porción (solo componente)
-        $headers = [
-            'Código',
-            'Nombre',
-            'Nombre Catálogo',
-            'Unidades Vendidas',
-            'Monto',
-            'Porción / Info'
-        ];
-        foreach ($headers as $idx => $h) {
-            $col = chr(65 + $idx);
-            $worksheet->setCellValue("{$col}3", $h);
-        }
-        $worksheet->getStyle('A3:F3')->getFont()->setBold(true);
-        $worksheet->getStyle('A3:F3')->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
-        $worksheet->getStyle('A3:F3')->getFill()->setFillType(\PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID)->getStartColor()->setRGB('E6F7FE');
-        $worksheet->getStyle('A3:F3')->getAlignment()->setWrapText(true);
-        $worksheet->getRowDimension(3)->setRowHeight(30);
-
-        $fila = 4;
-        $totalGeneralUnidades = 0;
-        $totalGeneralMonto = 0;
-        $totalGeneralComponentes = 0;
-
-        foreach ($productos as $p) {
-            $tieneComp = isset($componentesPorProducto[$p->IdProductoMapeado]) && $componentesPorProducto[$p->IdProductoMapeado]->isNotEmpty();
-
-            $worksheet->setCellValue("A{$fila}", $p->codigo);
-            $worksheet->setCellValue("B{$fila}", $p->nombre_excel);
-            $worksheet->setCellValue("C{$fila}", $p->nombre_catalogo);
-            $worksheet->setCellValue("D{$fila}", $p->total_cantidad);
-            $worksheet->setCellValue("E{$fila}", $p->total_monto);
-            $worksheet->setCellValue("F{$fila}", $tieneComp ? 'SÍ' : 'NO');
-
-            $worksheet->getStyle("A{$fila}:F{$fila}")->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
-            $worksheet->getStyle("A{$fila}:F{$fila}")->getFont()->setBold(true);
-
-            // 🔥 Ajuste multilínea en Nombre Catálogo
-            $worksheet->getStyle("C{$fila}")->getAlignment()->setWrapText(true);
-            $worksheet->getStyle("B{$fila}")->getAlignment()->setWrapText(true);
-
-            if (!$p->ProductoEncontrado) {
-                $worksheet->getStyle("C{$fila}")->getFont()->getColor()->setRGB('CC0000');
-            }
-
-            $totalGeneralUnidades += (float) $p->total_cantidad;
-            $totalGeneralMonto += (float) $p->total_monto;
-
-            $fila++;
-
-            if ($tieneComp) {
-                $componentes = $componentesPorProducto[$p->IdProductoMapeado];
-
-                foreach ($componentes as $comp) {
-                    $worksheet->setCellValue("A{$fila}", '');
-                    $worksheet->setCellValue("B{$fila}", '   ↳ ' . ($comp->DescripcionProductoDetalle ?? 'Producto #' . $comp->IdProductoDetalle));
-                    $worksheet->setCellValue("C{$fila}", 'Componente');
-                    $worksheet->setCellValue("D{$fila}", $comp->total_unidades);
-                    $worksheet->setCellValue("E{$fila}", '');
-                    $worksheet->setCellValue("F{$fila}", 'Porción: ' . $comp->porcion);
-
-                    $worksheet->getStyle("A{$fila}:F{$fila}")->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
-                    $worksheet->getStyle("B{$fila}")->getFont()->getColor()->setRGB('555555');
-                    $worksheet->getStyle("B{$fila}")->getFont()->setItalic(true);
-                    $worksheet->getStyle("C{$fila}:F{$fila}")->getFont()->getColor()->setRGB('555555');
-                    $worksheet->getStyle("C{$fila}:F{$fila}")->getFont()->setItalic(true);
-
-                    // 🔥 WrapText también en componentes
-                    $worksheet->getStyle("B{$fila}")->getAlignment()->setWrapText(true);
-
-                    $totalGeneralComponentes += (float) $comp->total_unidades;
-                    $fila++;
-                }
-            }
-        }
-
-        // Totales tabla 1
-        $fila++;
-        $worksheet->setCellValue("B{$fila}", 'TOTALES GENERALES');
-        $worksheet->getStyle("B{$fila}:F{$fila}")->getFont()->setBold(true);
-        $worksheet->setCellValue("D{$fila}", $totalGeneralUnidades);
-        $worksheet->setCellValue("E{$fila}", $totalGeneralMonto);
-        $worksheet->getStyle("A{$fila}:F{$fila}")->getBorders()->getTop()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_MEDIUM);
-        $fila++;
-
-        $worksheet->setCellValue("B{$fila}", 'Total unidades reales (componentes):');
-        $worksheet->setCellValue("D{$fila}", $totalGeneralComponentes);
-        $worksheet->getStyle("B{$fila}")->getFont()->setItalic(true);
-        $worksheet->getStyle("D{$fila}")->getFont()->setBold(true);
-
-        // ====================================================
-        // TABLA 2: Resumen por componente (columnas reducidas)
-        // ====================================================
-        $fila += 3;
-
-        $worksheet->setCellValue("A{$fila}", 'RESUMEN TOTAL POR COMPONENTE');
-        $worksheet->mergeCells("A{$fila}:D{$fila}");
-        $worksheet->getStyle("A{$fila}")->getFont()->setBold(true)->setSize(12);
-        $worksheet->getStyle("A{$fila}")->getAlignment()->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_CENTER);
-        $fila++;
-
-        $worksheet->setCellValue("A{$fila}", 'Suma de todas las apariciones del componente (directo + por combos)');
-        $worksheet->mergeCells("A{$fila}:D{$fila}");
-        $worksheet->getStyle("A{$fila}")->getFont()->setItalic(true)->setSize(9);
-        $worksheet->getStyle("A{$fila}")->getAlignment()->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_CENTER);
-        $fila++;
-
-        $headersResumen = [
-            'ID Componente',
-            'Nombre Componente',
-            'Total Unidades Reales',
-            'Aparece en N productos'
-        ];
-        foreach ($headersResumen as $idx => $h) {
-            $col = chr(65 + $idx);
-            $worksheet->setCellValue("{$col}{$fila}", $h);
-        }
-        $worksheet->getStyle("A{$fila}:D{$fila}")->getFont()->setBold(true);
-        $worksheet->getStyle("A{$fila}:D{$fila}")->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
-        $worksheet->getStyle("A{$fila}:D{$fila}")->getFill()->setFillType(\PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID)->getStartColor()->setRGB('FFF3CD');
-        $worksheet->getStyle("A{$fila}:D{$fila}")->getAlignment()->setWrapText(true);
-        $worksheet->getRowDimension($fila)->setRowHeight(30);
-        $fila++;
-
-        $filaInicioResumen = $fila;
-        $totalResumenUnidades = 0;
-
-        foreach ($resumenComponentes as $r) {
-            $worksheet->setCellValue("A{$fila}", $r->id_producto);
-            $worksheet->setCellValue("B{$fila}", $r->nombre);
-            $worksheet->setCellValue("C{$fila}", (float) $r->total_unidades);
-            $worksheet->setCellValue("D{$fila}", $r->total_productos_padre);
-            $worksheet->getStyle("A{$fila}:D{$fila}")->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
-            $totalResumenUnidades += (float) $r->total_unidades;
-            $fila++;
-        }
-
-        $worksheet->setCellValue("B{$fila}", 'TOTAL');
-        $worksheet->setCellValue("C{$fila}", $totalResumenUnidades);
-        $worksheet->getStyle("A{$fila}:D{$fila}")->getFont()->setBold(true);
-        $worksheet->getStyle("A{$fila}:D{$fila}")->getBorders()->getTop()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_MEDIUM);
-
-        // Anchos
-        $worksheet->getColumnDimension('A')->setWidth(15);
-        $worksheet->getColumnDimension('B')->setWidth(45);
-        $worksheet->getColumnDimension('C')->setWidth(25);
-        $worksheet->getColumnDimension('D')->setWidth(18);
-        $worksheet->getColumnDimension('E')->setWidth(14);
-        $worksheet->getColumnDimension('F')->setWidth(18);
-
-        // Formato de números
-        $worksheet->getStyle("D4:E{$fila}")->getNumberFormat()->setFormatCode('#,##0.00');
-        $worksheet->getStyle("C{$filaInicioResumen}:C{$fila}")->getNumberFormat()->setFormatCode('#,##0.00');
-
-        // Descargar
-        $nombreArchivo = 'RevisionCodigosImportados_' . date('Ymd_His') . '.xlsx';
-
-        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        header('Content-Disposition: attachment;filename="' . $nombreArchivo . '"');
-        header('Cache-Control: max-age=0');
-
-        $writer = new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($spreadsheet);
-        $writer->save('php://output');
-        exit();
-    }
-    /**
-     * Descargar recibo PDF de la importación
-     * Usa el ArchivoOrigen + FechaImportacion de la última importación
-     */
-    public function descargarReciboPdf(Request $request)
-    {
-        set_time_limit(0);
-
-        $archivoOrigen = $request->query('archivo');
-        if (!$archivoOrigen) {
-            abort(404, 'No se especificó archivo');
-        }
-
         $clienteId  = (int) session('cliente_id');
         $sucursalId = (int) session('cliente_sucursal_id');
         $operadorId = (int) session('operador_id');
 
-        // Datos de la importación
-        $resumen = $this->g()
-            ->table('impuestos_ventas_externas_importacion')
-            ->where('IdCliente', $clienteId)
-            ->where('IdClienteSucursal', $sucursalId)
-            ->where('ArchivoOrigen', $archivoOrigen)
-            ->selectRaw('
-                COUNT(*) as total_registros,
-                SUM(Cantidad) as total_cantidad,
-                SUM(PrecioNeto) as total_monto,
-                MIN(FechaImportacion) as fecha_importacion
-            ')
-            ->first();
+        $archivo  = $request->query('archivo');
+        $fechaImp = $request->query('fecha_importacion');
 
-        if (!$resumen || !$resumen->total_registros) {
-            abort(404, 'No se encontró la importación');
-        }
+        // 🔥 Si no viene archivo, buscar la última importación de esta sucursal (del operador actual)
+        if (!$archivo) {
+            $ultima = $this->g()
+                ->table('impuestos_ventas_externas_importacion')
+                ->where('IdCliente', $clienteId)
+                ->where('IdClienteSucursal', $sucursalId)
+                ->orderByDesc('FechaImportacion')
+                ->first(['ArchivoOrigen', 'FechaImportacion']);
 
-        $operador = $this->g()
-            ->table('todos_operador as o')
-            ->join('todos_identificador as i', 'o.IdIdentificador', '=', 'i.IdIdentificador')
-            ->where('o.IdOperador', $operadorId)
-            ->first(['o.Iniciales', 'i.Nombre as NombreCompleto', 'i.CI_NIT']);
-
-        $empresa = $this->g()
-            ->table('todos_cliente')
-            ->where('IdCliente', $clienteId)
-            ->first(['Nombre', 'NIT']);
-
-        $sucursal = $this->g()
-            ->table('todos_cliente_sucursal')
-            ->where('IdClienteSucursal', $sucursalId)
-            ->first(['Nombre', 'NumeroSucursal']);
-
-        $turnoNombre = session('turno_nombre');
-
-        $porTurno = $this->g()
-            ->table('impuestos_ventas_externas_importacion as i')
-            ->leftJoin('todos_turno as t', 't.IdTurno', '=', 'i.IdTurno')
-            ->where('i.IdCliente', $clienteId)
-            ->where('i.IdClienteSucursal', $sucursalId)
-            ->where('i.ArchivoOrigen', $archivoOrigen)
-            ->groupBy('i.IdTurno', 't.Nombre')
-            ->selectRaw('
-                i.IdTurno,
-                t.Nombre as turno,
-                COUNT(*) as registros,
-                SUM(i.Cantidad) as unidades,
-                SUM(i.PrecioNeto) as monto
-            ')
-            ->orderBy('t.Nombre')
-            ->get();
-
-        // ====================================================
-        // CONSTRUIR PDF (TCPDF)
-        // ====================================================
-        $pdf = new \TCPDF('P', 'mm', array(80, 200));
-        $pdf->setPrintHeader(false);
-        $pdf->setPrintFooter(false);
-        $pdf->SetMargins(4, 4, 4);
-        $pdf->SetAutoPageBreak(true, 5);
-        $pdf->AddPage();
-
-        $x = 4;
-        $y = 4;
-        $w = 72;
-
-        // Encabezado
-        $pdf->SetFont('helvetica', 'B', 10);
-        $pdf->SetXY($x, $y);
-        $pdf->Cell($w, 5, $empresa->Nombre ?? '', 0, 1, 'C');
-        $y += 5;
-
-        $pdf->SetFont('helvetica', '', 8);
-        $pdf->SetXY($x, $y);
-        $pdf->Cell($w, 4, 'SUCURSAL: ' . ($sucursal->Nombre ?? ''), 0, 1, 'C');
-        $y += 4;
-
-        $pdf->SetXY($x, $y);
-        $pdf->Cell($w, 4, 'RECIBO DE IMPORTACION DE VENTAS EXTERNAS', 0, 1, 'C');
-        $y += 5;
-
-        $pdf->SetFont('helvetica', '', 7);
-        $pdf->SetXY($x, $y);
-        $pdf->Cell($w, 4, 'Fecha: ' . date('d/m/Y H:i:s', strtotime($resumen->fecha_importacion)), 0, 1, 'L');
-        $y += 4;
-
-        $pdf->SetXY($x, $y);
-        $pdf->Cell($w, 4, 'Archivo: ' . $archivoOrigen, 0, 1, 'L');
-        $y += 4;
-
-        $pdf->SetXY($x, $y);
-        $pdf->Cell($w, 4, 'Turno: ' . ($turnoNombre ?: 'No aplica'), 0, 1, 'L');
-        $y += 4;
-
-        $pdf->SetXY($x, $y);
-        $pdf->Cell($w, 4, 'Importado por: ' . ($operador->NombreCompleto ?? $operador->Iniciales ?? ''), 0, 1, 'L');
-        $y += 4;
-
-        $pdf->SetXY($x, $y);
-        $pdf->Cell($w, 4, 'CI/NIT: ' . ($operador->CI_NIT ?? ''), 0, 1, 'L');
-        $y += 5;
-
-        $pdf->SetXY($x, $y);
-        $pdf->Cell($w, 1, '________________________________________', 0, 1, 'C');
-        $y += 3;
-
-        // Resumen general
-        $pdf->SetFont('helvetica', 'B', 8);
-        $pdf->SetXY($x, $y);
-        $pdf->Cell($w, 4, 'RESUMEN GENERAL', 0, 1, 'L');
-        $y += 5;
-
-        $pdf->SetFont('helvetica', '', 8);
-        $pdf->SetXY($x, $y);
-        $pdf->Cell($w, 4, 'Registros importados: ' . number_format($resumen->total_registros, 0, ',', '.'), 0, 1, 'L');
-        $y += 4;
-
-        $pdf->SetXY($x, $y);
-        $pdf->Cell($w, 4, 'Unidades totales: ' . number_format($resumen->total_cantidad, 0, ',', '.'), 0, 1, 'L');
-        $y += 4;
-
-        $pdf->SetXY($x, $y);
-        $pdf->Cell($w, 4, 'Monto total: Bs ' . number_format($resumen->total_monto, 2, '.', ','), 0, 1, 'L');
-        $y += 6;
-
-        $pdf->SetXY($x, $y);
-        $pdf->Cell($w, 1, '________________________________________', 0, 1, 'C');
-        $y += 3;
-
-        // Por turno
-        if ($porTurno->isNotEmpty()) {
-            $pdf->SetFont('helvetica', 'B', 8);
-            $pdf->SetXY($x, $y);
-            $pdf->Cell($w, 4, 'DETALLE POR TURNO', 0, 1, 'L');
-            $y += 5;
-
-            $pdf->SetFont('helvetica', '', 7);
-            foreach ($porTurno as $t) {
-                $nombreTurno = $t->turno ?: 'Sin turno';
-                $pdf->SetXY($x, $y);
-                $pdf->Cell($w, 4, $nombreTurno, 0, 1, 'L');
-                $y += 4;
-
-                $pdf->SetXY($x + 3, $y);
-                $pdf->Cell($w - 3, 4, 'Registros: ' . number_format($t->registros, 0, ',', '.') .
-                    ' | Unidades: ' . number_format($t->unidades, 0, ',', '.') .
-                    ' | Monto: Bs ' . number_format($t->monto, 2, '.', ','), 0, 1, 'L');
-                $y += 5;
+            if (!$ultima) {
+                abort(404, 'No hay importaciones para esta sucursal');
             }
+
+            $archivo  = $ultima->ArchivoOrigen;
+            $fechaImp = $ultima->FechaImportacion;
         }
 
-        $y += 2;
-        $pdf->SetXY($x, $y);
-        $pdf->Cell($w, 1, '________________________________________', 0, 1, 'C');
-        $y += 3;
+        $service->generarRevisionExcel([
+            'archivo'           => $archivo,
+            'fecha_importacion' => $fechaImp,
+            'operador_id'       => null, // sin filtro por operador (o el que quieras)
+        ]);
+    }
 
-        $pdf->SetFont('helvetica', '', 6);
-        $pdf->SetXY($x, $y);
-        $pdf->MultiCell($w, 3, 'Este recibo confirma la importación de ventas externas en el sistema. ' .
-            'Cualquier duda contacte al administrador.', 0, 'C');
-        $y = $pdf->GetY() + 3;
-
-        $pdf->SetXY($x, $y);
-        $pdf->Cell($w, 4, 'Generado: ' . date('d/m/Y H:i:s'), 0, 1, 'C');
-
-        $nombrePdf = 'ReciboImportacion_' . date('Ymd_His') . '.pdf';
-        $pdf->Output($nombrePdf, 'I');
-        exit();
+    public function descargarReciboPdf(Request $request, VentaExternaReporteService $service)
+    {
+        $service->generarReciboPdf([
+            'archivo' => $request->query('archivo'),
+        ]);
     }
 }

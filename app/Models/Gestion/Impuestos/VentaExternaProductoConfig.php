@@ -13,7 +13,6 @@ class VentaExternaProductoConfig extends Model
 
     protected $fillable = [
         'IdCliente',
-        'IdClienteSucursal',
         'IdProductoDetalle',
         'ActivoInactivo',
         'IdOperadorConfigura',
@@ -29,5 +28,14 @@ class VentaExternaProductoConfig extends Model
             'IdProductoDetalle',
             'IdProducto'
         );
+    }
+
+    /**
+     * Scope: seleccionados activos de un cliente
+     */
+    public function scopeActivosDeCliente($query, $clienteId)
+    {
+        return $query->where('IdCliente', $clienteId)
+                     ->where('ActivoInactivo', 0);
     }
 }

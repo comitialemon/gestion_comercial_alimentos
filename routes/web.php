@@ -154,6 +154,7 @@ use App\Http\Controllers\Gestion\Inventario\PreciosApiController;
 use App\Http\Controllers\Gestion\Impuestos\VentaExternaImportacionController;
 use App\Http\Controllers\Gestion\Impuestos\InformeProductosSeleccionadosController;
 use App\Http\Controllers\Gestion\Impuestos\InformeVentasExternasPorSucursalController;
+use App\Http\Controllers\Gestion\Impuestos\MisImportacionesExternasController;
 
 // ============================================
 // RUTAS PÚBLICAS (Sin autenticación)
@@ -503,6 +504,11 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
                 Route::post('/exportar', [InformeProductosSeleccionadosController::class, 'exportarExcel'])
                     ->name('gestion.informe-productos-seleccionados.exportar');
 
+            });
+            Route::prefix('mis-importaciones-externas')->name('gestion.mis-importaciones-externas.')->group(function () {
+                Route::get('/', [MisImportacionesExternasController::class, 'index'])->name('index');
+                Route::get('/recibo-pdf', [MisImportacionesExternasController::class, 'descargarReciboPdf'])->name('recibo-pdf');
+                Route::get('/revision-excel', [MisImportacionesExternasController::class, 'descargarRevisionExcel'])->name('revision-excel');
             });
         });
 

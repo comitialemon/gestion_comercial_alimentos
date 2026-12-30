@@ -86,7 +86,6 @@ const importar = async () => {
                     })
                 }
 
-                // 🔥 Abrir recibo PDF en nueva pestaña
                 const urlRecibo = `/gestion/impuestos/ventas-externas-importacion/recibo?archivo=${encodeURIComponent(nombreSubido)}`
                 window.open(urlRecibo, '_blank')
             }
@@ -107,14 +106,23 @@ const importar = async () => {
     <div class="min-h-screen bg-gray-100">
         <div class="py-4 px-3 sm:px-5 lg:px-6">
             <div class="max-w-4xl mx-auto">
-                <div class="flex items-center gap-2 mb-6">
-                    <div class="w-10 h-10 bg-primary-100 rounded-xl flex items-center justify-center">
-                        <i class="fas fa-file-import text-primary-600 text-xl"></i>
+                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-6">
+                    <div class="flex items-center gap-2">
+                        <div class="w-10 h-10 bg-primary-100 rounded-xl flex items-center justify-center">
+                            <i class="fas fa-file-import text-primary-600 text-xl"></i>
+                        </div>
+                        <div>
+                            <h1 class="text-xl font-bold text-gray-800">Importar Ventas Externas</h1>
+                            <p class="text-xs text-gray-500">Sube el Excel de ventas facturadas de otro sistema</p>
+                        </div>
                     </div>
-                    <div>
-                        <h1 class="text-xl font-bold text-gray-800">Importar Ventas Externas</h1>
-                        <p class="text-xs text-gray-500">Sube el Excel de ventas facturadas de otro sistema</p>
-                    </div>
+                    <a
+                        href="/gestion/impuestos/mis-importaciones-externas"
+                        class="px-4 py-2 border border-primary-600 text-primary-600 hover:bg-primary-50 rounded-lg text-sm font-medium transition flex items-center gap-2 justify-center"
+                    >
+                        <i class="fas fa-history"></i>
+                        Ver mis importaciones
+                    </a>
                 </div>
 
                 <div v-if="faltaTurno" class="bg-amber-50 border border-amber-200 rounded-xl p-4 mb-5">
