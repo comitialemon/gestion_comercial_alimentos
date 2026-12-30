@@ -73,18 +73,17 @@ class InformeVentasExternasPorSucursalController extends Controller
             return response()->json(['error' => 'No hay contexto de empresa. Vuelve a iniciar sesión.'], 422);
         }
 
-        // 1. EMPRESA
         $empresa = $this->g()
             ->table('todos_cliente')
             ->where('IdCliente', $clienteId)
             ->first(['Nombre', 'NIT']);
 
-        // 2. SUCURSALES
         $sucursalesQuery = $this->g()
             ->table('todos_cliente_sucursal')
             ->where('IdCliente', $clienteId)
             ->where('ActivoInactivo', 0);
 
+        // 🔥 Si viene filtro de sucursales, filtramos; si no, traemos TODAS
         if (!empty($sucursalIdsFiltro)) {
             $sucursalesQuery->whereIn('IdClienteSucursal', $sucursalIdsFiltro);
         }
@@ -100,11 +99,10 @@ class InformeVentasExternasPorSucursalController extends Controller
 
         $sucursalIds = $sucursales->pluck('IdClienteSucursal')->map(fn($id) => (int) $id)->all();
 
-        // 3. PRODUCTOS DETALLE SELECCIONADOS
+        // 🔥 Selección de productos detalle POR CLIENTE (no por sucursal)
         $productosSeleccionados = $this->g()
             ->table('impuestos_ventas_externas_productos')
             ->where('IdCliente', $clienteId)
-            ->whereIn('IdClienteSucursal', $sucursalIds)
             ->where('ActivoInactivo', 0)
             ->pluck('IdProductoDetalle')
             ->map(fn($id) => (int) $id)
@@ -112,18 +110,21 @@ class InformeVentasExternasPorSucursalController extends Controller
             ->values()
             ->all();
 
-        // 4. DATOS: SOLO desglosados (productos detalle)
+        if (empty($productosSeleccionados)) {
+            return response()->json([
+                'error' => 'No hay productos detalle seleccionados en la configuración. Selecciona al menos uno.'
+            ], 422);
+        }
+
+        // 🔥 CONSULTA: siempre filtra por los productos seleccionados y sucursales
         $query = $this->g()
             ->table('impuestos_ventas_externas_importacion_detalle as d')
             ->join('impuestos_ventas_externas_importacion as i', 'i.IdImportacion', '=', 'd.IdImportacion')
             ->join('inventario_productodetalle as pd', 'pd.IdProducto', '=', 'd.IdProductoDetalle')
             ->where('i.IdCliente', $clienteId)
             ->whereIn('i.IdClienteSucursal', $sucursalIds)
-            ->where('i.ProductoEncontrado', 1);
-
-        if (!empty($productosSeleccionados)) {
-            $query->whereIn('d.IdProductoDetalle', $productosSeleccionados);
-        }
+            ->where('i.ProductoEncontrado', 1)
+            ->whereIn('d.IdProductoDetalle', $productosSeleccionados);
 
         if ($fechaInicial && $fechaFinal) {
             $query->whereBetween('i.Fecha', [$fechaInicial, $fechaFinal]);
@@ -164,7 +165,12 @@ class InformeVentasExternasPorSucursalController extends Controller
             ->orderBy('pd.Descripcion')
             ->get();
 
-        // Agrupar por sucursal
+        if ($datos->isEmpty()) {
+            return response()->json([
+                'error' => 'No hay datos para los productos seleccionados en el rango de fechas/sucursales.'
+            ], 422);
+        }
+
         $porSucursal = [];
         foreach ($datos as $d) {
             $sucId = (int) $d->IdClienteSucursal;
@@ -177,11 +183,10 @@ class InformeVentasExternasPorSucursalController extends Controller
             ->pluck('Nombre', 'IdTurno')
             ->all();
 
-        // 5. SPREADSHEET
         $spreadsheet = new Spreadsheet();
 
         // ====================================================
-        // HOJA 1: RESUMEN GLOBAL (Sucursales en columnas)
+        // HOJA 1: RESUMEN GLOBAL (con columna por sucursal)
         // ====================================================
         $sheetResumen = $spreadsheet->getActiveSheet();
         $sheetResumen->setTitle('RESUMEN');
@@ -196,7 +201,6 @@ class InformeVentasExternasPorSucursalController extends Controller
         $sheetResumen->mergeCells('A2:D2');
         $sheetResumen->getStyle('A2')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
 
-        // Cabeceras
         $col = 1;
         $sheetResumen->setCellValue($this->colLetter($col) . '4', 'Código');
         $sheetResumen->setCellValue($this->colLetter($col + 1) . '4', 'Producto Detalle');
@@ -204,6 +208,7 @@ class InformeVentasExternasPorSucursalController extends Controller
         $sheetResumen->mergeCells($this->colLetter($col) . '4:' . $this->colLetter($col) . '5');
         $col += 2;
 
+        // 🔥 Solo sucursales que tienen datos (para no llenar de columnas vacías)
         $sucursalesConDatos = [];
         foreach ($sucursales as $suc) {
             $sucId = (int) $suc->IdClienteSucursal;
@@ -238,7 +243,6 @@ class InformeVentasExternasPorSucursalController extends Controller
         $sheetResumen->getRowDimension(4)->setRowHeight(22);
         $sheetResumen->getRowDimension(5)->setRowHeight(20);
 
-        // Agrupar productos global
         $productosGlobal = [];
         foreach ($datos as $d) {
             $idProd = $d->IdProductoDetalle;
