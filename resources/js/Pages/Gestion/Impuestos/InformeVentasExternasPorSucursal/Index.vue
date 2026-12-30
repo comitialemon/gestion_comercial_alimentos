@@ -152,7 +152,7 @@ const exportar = async () => {
 
                         <!-- Turno -->
                         <div>
-                            <label class="block text-sm font-medium text-gray-700 mb-1">Turno (opcional)</label>
+                            <label class="block text-sm font-medium text-gray-700 mb-1">Turno </label>
                             <select
                                 v-model="turnoId"
                                 class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-primary-500 focus:border-primary-500"
@@ -165,7 +165,7 @@ const exportar = async () => {
                         <!-- Fechas -->
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                             <div>
-                                <label class="block text-sm font-medium text-gray-700 mb-1">Fecha inicial (opcional)</label>
+                                <label class="block text-sm font-medium text-gray-700 mb-1">Fecha inicial (Importacion)</label>
                                 <input
                                     type="date"
                                     v-model="fechaInicial"
@@ -173,7 +173,7 @@ const exportar = async () => {
                                 >
                             </div>
                             <div>
-                                <label class="block text-sm font-medium text-gray-700 mb-1">Fecha final (opcional)</label>
+                                <label class="block text-sm font-medium text-gray-700 mb-1">Fecha final (Importacion)</label>
                                 <input
                                     type="date"
                                     v-model="fechaFinal"
