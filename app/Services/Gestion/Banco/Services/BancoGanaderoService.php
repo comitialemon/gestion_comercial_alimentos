@@ -300,9 +300,9 @@ class BancoGanaderoService implements BancoQRInterface
         $response = $this->httpClient()
             ->withToken($token)
             ->post("{$this->baseUrl}/ws-servicio-codigo-qr-empresas/service/v1/qrcode/cancellations", [
-                'qrId' => $qrId,
-                'username' => $this->username,
-                'apiKey' => $this->apiKey,
+                'qrId'     => $qrId,
+                'userName' => $this->username,   // ✅ corregido
+                'apiKey'   => $this->apiKey,
             ]);
 
         if ($response->status() === 401) {
@@ -337,34 +337,32 @@ class BancoGanaderoService implements BancoQRInterface
     // =========================================================================
     // LISTAR PAGADOS
     // =========================================================================
-    public function listarQRPagados(string $fecha): array
+    public function listarQRPagados(string $startDate, ?string $endDate = null): array
     {
         if ($this->esModoFake()) {
             return [];
         }
 
         $token = $this->obtenerToken();
-        $fechaFormato = date('dmY', strtotime($fecha));
+        $start = date('dmY', strtotime($startDate));
+        $end   = date('dmY', strtotime($endDate ?? $startDate));
+
+        $payload = [
+            'userName'  => $this->username,   // ✅ corregido
+            'startDate' => $start,
+            'endDate'   => $end,
+            'apiKey'    => $this->apiKey,
+        ];
 
         $response = $this->httpClient(30)
             ->withToken($token)
-            ->post("{$this->baseUrl}/ws-servicio-codigo-qr-empresas/service/v1/qrcode/transactions", [
-                'username' => $this->username,
-                'startDate' => $fechaFormato,
-                'endDate' => $fechaFormato,
-                'apiKey' => $this->apiKey,
-            ]);
+            ->post("{$this->baseUrl}/ws-servicio-codigo-qr-empresas/service/v1/qrcode/transactions", $payload);
 
         if ($response->status() === 401) {
             $token = $this->renovarToken();
             $response = $this->httpClient(30)
                 ->withToken($token)
-                ->post("{$this->baseUrl}/ws-servicio-codigo-qr-empresas/service/v1/qrcode/transactions", [
-                    'username' => $this->username,
-                    'startDate' => $fechaFormato,
-                    'endDate' => $fechaFormato,
-                    'apiKey' => $this->apiKey,
-                ]);
+                ->post("{$this->baseUrl}/ws-servicio-codigo-qr-empresas/service/v1/qrcode/transactions", $payload);
         }
 
         if (!$response->successful()) {
@@ -382,7 +380,29 @@ class BancoGanaderoService implements BancoQRInterface
             );
         }
 
-        return $data['orders'] ?? [];
+        // Normalizamos cada orden al formato que espera el resto del código
+        $orders = $data['orders'] ?? [];
+
+        return array_map(function ($o) {
+            return [
+                'qrId'          => $o['qrId'] ?? null,
+                'transactionId' => $o['transactionId'] ?? null,
+                'amount'        => $o['amount'] ?? null,
+                'currency'      => $o['currency'] ?? 'BOB',
+                'orderState'    => isset($o['orderState']) ? (int) $o['orderState'] : null,
+                'orderDate'     => $o['orderDate'] ?? null,
+                'payDate'       => $o['payDate'] ?? null,
+                'description'   => $o['reference'] ?? null,
+                'accountReference' => $o['accountReference'] ?? null,
+                'bankCode'      => $o['bankCode'] ?? null,
+                'bankName'      => $o['bankName'] ?? null,
+                'type'          => $o['type'] ?? null,
+                // alias para compatibilidad con la vista (que usa paymentDate/paymentTime)
+                'paymentDate'   => $o['payDate'] ?? null,
+                'paymentTime'   => null,
+                'senderName'    => $o['bankName'] ?? null,
+            ];
+        }, $orders);
     }
 
     // =========================================================================

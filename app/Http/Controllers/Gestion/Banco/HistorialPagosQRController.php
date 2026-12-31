@@ -101,7 +101,7 @@ class HistorialPagosQRController extends Controller
         $huerfanos = collect();
         if ($incluirBanco && in_array($origen, ['TODOS', 'BANCO'])) {
             try {
-                $huerfanos = $this->detectarHuerfanos($idCliente, $fechaDesde, $idCredencial);
+                $huerfanos = $this->detectarHuerfanos($idCliente, $fechaDesde, $fechaHasta, $idCredencial);
             } catch (\Exception $e) {
                 Log::error('Error detectando huérfanos', ['error' => $e->getMessage()]);
             }
@@ -181,7 +181,7 @@ class HistorialPagosQRController extends Controller
         ]);
     }
 
-    private function detectarHuerfanos(int $idCliente, string $fechaDesde, ?int $idCredencial = null): \Illuminate\Support\Collection
+    private function detectarHuerfanos(int $idCliente, string $fechaDesde, ?string $fechaHasta = null, ?int $idCredencial = null): \Illuminate\Support\Collection
     {
         $huerfanos = collect();
 
@@ -193,38 +193,41 @@ class HistorialPagosQRController extends Controller
         foreach ($credenciales as $credencial) {
             try {
                 $service = BancoFactory::desdeCredencial($credencial);
-                $pagosBanco = $service->listarQRPagados($fechaDesde);
+                $pagosBanco = $service->listarQRPagados($fechaDesde, $fechaHasta);
 
                 foreach ($pagosBanco as $pagoBanco) {
+                    // ✅ Solo pagos realmente pagados (orderState = 2)
+                    if ((int)($pagoBanco['orderState'] ?? 0) !== 2) continue;
+
                     $qrId = $pagoBanco['qrId'] ?? null;
                     if (!$qrId) continue;
 
-                    $existeVenta = BancoPagoQR::where('QrId', $qrId)->exists();
-                    $existePedido = PedidoClientePago::where('QrId', $qrId)->exists();
+                    $existeVenta     = BancoPagoQR::where('QrId', $qrId)->exists();
+                    $existePedido    = PedidoClientePago::where('QrId', $qrId)->exists();
                     $existeBilletera = BilleteraRecargaQR::where('QrId', $qrId)->exists();
 
                     if (!$existeVenta && !$existePedido && !$existeBilletera) {
                         $huerfanos->push([
-                            'IdPagosQr' => 'BANCO-' . $qrId,
-                            'Origen' => 'BANCO',
-                            'QrId' => $qrId,
-                            'TransactionId' => $pagoBanco['transactionId'] ?? null,
-                            'Monto' => (float) ($pagoBanco['amount'] ?? 0),
-                            'MontoPagado' => (float) ($pagoBanco['amount'] ?? 0),
-                            'Moneda' => $pagoBanco['currency'] ?? 'BOB',
-                            'Descripcion' => $pagoBanco['description'] ?? 'Pago del banco',
-                            'Estado' => 'PAGADO',
-                            'FechaCreacion' => $pagoBanco['paymentDate'] ?? null,
-                            'FechaPago' => $pagoBanco['paymentDate'] ?? null,
-                            'FechaAnulacion' => null,
-                            'Credencial' => [
+                            'IdPagosQr'        => 'BANCO-' . $qrId,
+                            'Origen'           => 'BANCO',
+                            'QrId'             => $qrId,
+                            'TransactionId'    => $pagoBanco['transactionId'] ?? null,
+                            'Monto'            => (float) ($pagoBanco['amount'] ?? 0),
+                            'MontoPagado'      => (float) ($pagoBanco['amount'] ?? 0),
+                            'Moneda'           => $pagoBanco['currency'] ?? 'BOB',
+                            'Descripcion'      => $pagoBanco['description'] ?? 'Pago del banco',
+                            'Estado'           => 'PAGADO',
+                            'FechaCreacion'    => $pagoBanco['payDate'] ?? $pagoBanco['orderDate'] ?? null,
+                            'FechaPago'        => $pagoBanco['payDate'] ?? null,
+                            'FechaAnulacion'   => null,
+                            'Credencial'       => [
                                 'IdCredencial' => $credencial->IdCredencial,
-                                'Alias' => $credencial->Alias ?? $credencial->CodigoBanco,
-                                'CodigoBanco' => $credencial->CodigoBanco,
-                                'Ambiente' => $credencial->Ambiente,
+                                'Alias'        => $credencial->Alias ?? $credencial->CodigoBanco,
+                                'CodigoBanco'  => $credencial->CodigoBanco,
+                                'Ambiente'     => $credencial->Ambiente,
                             ],
-                            'DatosPago' => $pagoBanco,
-                            'EsHuerfano' => true,
+                            'DatosPago'        => $pagoBanco,
+                            'EsHuerfano'       => true,
                         ]);
                     }
                 }
@@ -294,8 +297,8 @@ class HistorialPagosQRController extends Controller
     public function consultarBanco(Request $request)
     {
         $request->validate([
-            'fecha' => 'required|date_format:Y-m-d',
-            'id_credencial' => 'required|integer|exists:impuestos_banco_credenciales,IdCredencial',
+            'fecha'          => 'required|date_format:Y-m-d',
+            'id_credencial'  => 'required|integer',
         ]);
 
         try {
@@ -305,14 +308,20 @@ class HistorialPagosQRController extends Controller
                 ->findOrFail($request->id_credencial);
 
             $service = BancoFactory::desdeCredencial($credencial);
-            $pagos = $service->listarQRPagados($request->fecha);
+            $pagos = $service->listarQRPagados($request->fecha, $request->fecha);
+
+            // ✅ Solo pagados
+            $pagos = array_values(array_filter(
+                $pagos,
+                fn($p) => (int)($p['orderState'] ?? 0) === 2
+            ));
 
             return response()->json([
                 'success' => true,
-                'pagos' => $pagos,
-                'total' => count($pagos),
-                'fecha' => $request->fecha,
-                'banco' => $credencial->CodigoBanco,
+                'pagos'   => $pagos,
+                'total'   => count($pagos),
+                'fecha'   => $request->fecha,
+                'banco'   => $credencial->CodigoBanco,
             ]);
 
         } catch (\Exception $e) {
@@ -332,15 +341,16 @@ class HistorialPagosQRController extends Controller
     {
         $request->validate([
             'fecha' => 'required|date_format:Y-m-d',
-            'id_credencial' => 'required|integer|exists:impuestos_banco_credenciales,IdCredencial',
+            'id_credencial' => 'required|integer',
         ]);
 
         try {
             $idCliente = session('cliente_id');
-            $credencial = BancoCredencial::porCliente($idCliente)->findOrFail($request->id_credencial);
+            $credencial = BancoCredencial::porCliente($idCliente)
+                ->findOrFail($request->id_credencial);
 
             $service = BancoFactory::desdeCredencial($credencial);
-            $pagosBanco = $service->listarQRPagados($request->fecha);
+            $pagosBanco = $service->listarQRPagados($request->fecha, $request->fecha);
 
             $qrsVentas = BancoPagoQR::where('IdCliente', $idCliente)
                 ->where('IdCredencial', $credencial->IdCredencial)
@@ -366,8 +376,15 @@ class HistorialPagosQRController extends Controller
             $diferencias = [];
 
             foreach ($pagosBanco as $pagoBanco) {
+                // ✅ Solo pagos realmente pagados (orderState = 2)
+                if ((int) ($pagoBanco['orderState'] ?? 0) !== 2) {
+                    continue;
+                }
+
                 $qrId = $pagoBanco['qrId'] ?? null;
-                if (!$qrId) continue;
+                if (!$qrId) {
+                    continue;
+                }
 
                 $pagoLocal = $qrsVentas->get($qrId)
                     ?? $qrsPedidos->get($qrId)
@@ -379,7 +396,7 @@ class HistorialPagosQRController extends Controller
                         'tipo' => 'NO_ENCONTRADO_LOCAL',
                         'qrId' => $qrId,
                         'monto' => $pagoBanco['amount'] ?? null,
-                        'fecha' => $pagoBanco['paymentDate'] ?? null,
+                        'fecha' => $pagoBanco['payDate'] ?? null,
                     ];
                     continue;
                 }
@@ -393,7 +410,7 @@ class HistorialPagosQRController extends Controller
                     $pagoLocal->update([
                         'Estado' => 'PAGADO',
                         'MontoPagado' => $pagoBanco['amount'] ?? $pagoLocal->Monto,
-                        'FechaPago' => $pagoBanco['paymentDate'] ?? now(),
+                        'FechaPago' => $pagoBanco['payDate'] ?? now(),
                         'DatosPago' => $pagoBanco,
                         'Conciliado' => 1,
                         'FechaConciliacion' => now(),
@@ -411,7 +428,7 @@ class HistorialPagosQRController extends Controller
 
             return response()->json([
                 'success' => true,
-                'message' => "Conciliación completada",
+                'message' => 'Conciliación completada',
                 'resumen' => [
                     'pagos_banco' => count($pagosBanco),
                     'conciliados' => $conciliados,

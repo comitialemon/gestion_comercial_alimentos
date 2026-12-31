@@ -117,10 +117,7 @@ const consultarBanco = async () => {
         })
 
         if (response.data.success) {
-            pagosBanco.value = response.data.pagos.map(p => ({
-                ...p,
-                esHuerfano: true,
-            }))
+            pagosBanco.value = response.data.pagos || []
             toast?.success('Consulta exitosa', `${response.data.total} pagos encontrados en el banco`)
         } else {
             toast?.error('Error', response.data.message)
@@ -220,6 +217,24 @@ const colorAmbiente = (ambiente) => {
     return ambiente === 'PRODUCCION'
         ? 'bg-red-100 text-red-700'
         : 'bg-amber-100 text-amber-700'
+}
+
+const colorOrderState = (state) => {
+    return {
+        1: 'bg-blue-100 text-blue-700 border-blue-300',
+        2: 'bg-emerald-100 text-emerald-700 border-emerald-300',
+        3: 'bg-gray-100 text-gray-600 border-gray-300',
+        5: 'bg-amber-100 text-amber-700 border-amber-300',
+    }[state] || 'bg-gray-100 text-gray-600 border-gray-300'
+}
+
+const nombreOrderState = (state) => {
+    return {
+        1: 'REGISTRADO',
+        2: 'PAGADO',
+        3: 'ANULADO',
+        5: 'TIPO INCORRECTO',
+    }[state] || 'DESCONOCIDO'
 }
 
 onMounted(() => {
@@ -577,6 +592,7 @@ onUnmounted(() => {
                         </div>
                     </div>
 
+                    <!-- ✅ TABLA BANCO CORREGIDA (Fix 5) -->
                     <div class="bg-white rounded-xl shadow-sm overflow-hidden border border-gray-200">
                         <div v-if="pagosBanco.length === 0" class="text-center py-10">
                             <i class="fas fa-inbox text-3xl text-gray-300 mb-2 block"></i>
@@ -587,19 +603,36 @@ onUnmounted(() => {
                                 <thead class="bg-primary-50">
                                     <tr>
                                         <th class="px-3 py-2 text-left text-[9px] font-medium text-primary-700 uppercase">QR ID</th>
-                                        <th class="px-3 py-2 text-right text-[9px] font-medium text-primary-700 uppercase">Monto</th>
-                                        <th class="px-3 py-2 text-left text-[9px] font-medium text-primary-700 uppercase">Fecha Pago</th>
-                                        <th class="px-3 py-2 text-left text-[9px] font-medium text-primary-700 uppercase">Enviado por</th>
-                                        <th class="px-3 py-2 text-left text-[9px] font-medium text-primary-700 uppercase">Descripción</th>
+                                        <th class="px-3 py-2 text-left text-[9px] font-medium text-primary-700 uppercase w-28">Estado</th>
+                                        <th class="px-3 py-2 text-right text-[9px] font-medium text-primary-700 uppercase w-24">Monto</th>
+                                        <th class="px-3 py-2 text-left text-[9px] font-medium text-primary-700 uppercase w-32">Fecha Pago</th>
+                                        <th class="px-3 py-2 text-left text-[9px] font-medium text-primary-700 uppercase">Banco</th>
+                                        <th class="px-3 py-2 text-left text-[9px] font-medium text-primary-700 uppercase">Referencia</th>
                                     </tr>
                                 </thead>
                                 <tbody class="bg-white divide-y divide-gray-200">
                                     <tr v-for="(pago, idx) in pagosBanco" :key="idx" class="hover:bg-gray-50">
                                         <td class="px-3 py-2 font-mono text-[10px] text-gray-600">{{ pago.qrId }}</td>
-                                        <td class="px-3 py-2 text-right text-xs font-bold text-emerald-600">Bs. {{ pago.amount }}</td>
-                                        <td class="px-3 py-2 text-[10px] text-gray-600">{{ pago.paymentDate }} {{ pago.paymentTime }}</td>
-                                        <td class="px-3 py-2 text-[10px] text-gray-600">{{ pago.senderName }}</td>
-                                        <td class="px-3 py-2 text-[10px] text-gray-600 truncate max-w-[200px]">{{ pago.description || '—' }}</td>
+                                        <td class="px-3 py-2">
+                                            <span
+                                                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[8px] font-bold border"
+                                                :class="colorOrderState(pago.orderState)"
+                                            >
+                                                {{ nombreOrderState(pago.orderState) }}
+                                            </span>
+                                        </td>
+                                        <td class="px-3 py-2 text-right text-xs font-bold text-emerald-600 tabular-nums">
+                                            Bs. {{ formatearMonto(pago.amount) }}
+                                        </td>
+                                        <td class="px-3 py-2 text-[10px] text-gray-600 whitespace-nowrap">
+                                            {{ pago.payDate || pago.paymentDate || '—' }}
+                                        </td>
+                                        <td class="px-3 py-2 text-[10px] text-gray-600">
+                                            {{ pago.bankName || pago.senderName || '—' }}
+                                        </td>
+                                        <td class="px-3 py-2 text-[10px] text-gray-600 truncate max-w-[200px]">
+                                            {{ pago.reference || pago.description || '—' }}
+                                        </td>
                                     </tr>
                                 </tbody>
                             </table>

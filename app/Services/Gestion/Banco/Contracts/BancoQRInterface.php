@@ -44,8 +44,7 @@ interface BancoQRInterface
     /**
      * Listar QRs pagados en una fecha
      */
-    public function listarQRPagados(string $fecha): array;
-
+    public function listarQRPagados(string $startDate, ?string $endDate = null): array;
     /**
      * Obtener el ID de la credencial usada
      */

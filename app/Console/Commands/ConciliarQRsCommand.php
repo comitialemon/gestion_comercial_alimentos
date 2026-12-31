@@ -4,6 +4,8 @@ namespace App\Console\Commands;
 
 use App\Models\Gestion\Banco\BancoCredencial;
 use App\Models\Gestion\Banco\BancoPagoQR;
+use App\Models\Operacion\Pedidos\ClientesMayoristas\PedidoClientePago;
+use App\Models\Operacion\Pedidos\ClientesMayoristas\BilleteraCliente\BilleteraRecargaQR;
 use App\Services\Gestion\Banco\BancoFactory;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
@@ -11,14 +13,15 @@ use Carbon\Carbon;
 
 class ConciliarQRsCommand extends Command
 {
-    protected $signature = 'banco:conciliar-qrs {fecha?}';
+    protected $signature = 'banco:conciliar-qrs {fecha?} {--hasta=}';
     protected $description = 'Concilia los QRs pagados con el banco (por defecto ayer)';
 
     public function handle(): int
     {
         $fecha = $this->argument('fecha') ?? Carbon::yesterday()->format('Y-m-d');
+        $hasta = $this->option('hasta') ?: $fecha;
 
-        $this->info("🔍 Iniciando conciliación de QRs para: {$fecha}");
+        $this->info("🔍 Iniciando conciliación de QRs: {$fecha} → {$hasta}");
 
         $credenciales = BancoCredencial::where('ActivoInactivo', 1)->get();
 
@@ -36,25 +39,51 @@ class ConciliarQRsCommand extends Command
 
             try {
                 $service = BancoFactory::desdeCredencial($credencial);
-                $pagosBanco = $service->listarQRPagados($fecha);
+                $pagosBanco = $service->listarQRPagados($fecha, $hasta);
 
-                $this->info("   Pagos reportados por el banco: " . count($pagosBanco));
+                // ✅ Solo pagos realmente pagados (orderState = 2)
+                $pagosBanco = array_values(array_filter(
+                    $pagosBanco,
+                    fn($p) => (int) ($p['orderState'] ?? 0) === 2
+                ));
+
+                $this->info("   Pagos pagados reportados por el banco: " . count($pagosBanco));
 
                 if (empty($pagosBanco)) {
                     continue;
                 }
 
-                $qrsLocal = BancoPagoQR::where('IdCliente', $credencial->IdCliente)
+                // Cargar locales de las 3 tablas
+                $qrsVentas = BancoPagoQR::where('IdCliente', $credencial->IdCliente)
                     ->where('IdCredencial', $credencial->IdCredencial)
-                    ->whereDate('FechaCreacion', $fecha)
+                    ->whereDate('FechaCreacion', '>=', $fecha)
+                    ->whereDate('FechaCreacion', '<=', $hasta)
+                    ->get()
+                    ->keyBy('QrId');
+
+                $qrsPedidos = PedidoClientePago::where('IdCliente', $credencial->IdCliente)
+                    ->where('IdCredencial', $credencial->IdCredencial)
+                    ->whereDate('FechaCreacion', '>=', $fecha)
+                    ->whereDate('FechaCreacion', '<=', $hasta)
+                    ->get()
+                    ->keyBy('QrId');
+
+                $qrsBilletera = BilleteraRecargaQR::where('IdCliente', $credencial->IdCliente)
+                    ->where('IdCredencial', $credencial->IdCredencial)
+                    ->whereDate('FechaCreacion', '>=', $fecha)
+                    ->whereDate('FechaCreacion', '<=', $hasta)
                     ->get()
                     ->keyBy('QrId');
 
                 foreach ($pagosBanco as $pagoBanco) {
                     $qrId = $pagoBanco['qrId'] ?? null;
-                    if (!$qrId) continue;
+                    if (!$qrId) {
+                        continue;
+                    }
 
-                    $pagoLocal = $qrsLocal->get($qrId);
+                    $pagoLocal = $qrsVentas->get($qrId)
+                        ?? $qrsPedidos->get($qrId)
+                        ?? $qrsBilletera->get($qrId);
 
                     if (!$pagoLocal) {
                         $totalNoEncontrados++;
@@ -75,7 +104,7 @@ class ConciliarQRsCommand extends Command
                         $pagoLocal->update([
                             'Estado' => 'PAGADO',
                             'MontoPagado' => $pagoBanco['amount'] ?? $pagoLocal->Monto,
-                            'FechaPago' => $pagoBanco['paymentDate'] ?? now(),
+                            'FechaPago' => $pagoBanco['payDate'] ?? now(),
                             'DatosPago' => $pagoBanco,
                             'Conciliado' => 1,
                             'FechaConciliacion' => now(),
