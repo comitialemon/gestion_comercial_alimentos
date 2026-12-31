@@ -27,7 +27,7 @@ class Venta extends Model
         "IdOperadorIngresa",
         "IdCliente",
         "IdClienteSucursal",
-        "IdTurno",                    // 🔥 NUEVO
+        "IdTurno",
         "FechaUltimaActualizcion",
         "IdOperadorActualiza",
         "Entrega",
@@ -47,7 +47,7 @@ class Venta extends Model
     }
 
     /**
-     * 🔥 NUEVO: Turno al que pertenece esta venta
+     * 🔥 Turno al que pertenece esta venta
      */
     public function turno()
     {
@@ -55,6 +55,18 @@ class Venta extends Model
             \App\Models\Gestion\Todos\Turno::class,
             'IdTurno',
             'IdTurno'
+        );
+    }
+
+    /**
+     * 🔥 NUEVO: Identificador del cliente (NIT/CI) para filtro por NIT
+     */
+    public function identificador()
+    {
+        return $this->belongsTo(
+            \App\Models\Gestion\Todos\Identificador::class,
+            'IdNIT',
+            'IdIdentificador'
         );
     }
 }

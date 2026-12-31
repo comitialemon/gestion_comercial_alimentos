@@ -39,6 +39,7 @@ const comisionistaId = ref(props.filtros?.comisionista_id || '')
 const comisionistaBusqueda = ref('')
 const mostrarComisionistas = ref(false)
 
+const nit = ref(props.filtros?.nit || '')
 const search = ref(props.filtros?.search || '')
 const loading = ref(false)
 
@@ -66,13 +67,13 @@ const contraerTodas = () => {
 // ==================== COMPUTED ====================
 const ventasAgrupadas = computed(() => {
     if (!props.ventas?.data) return {}
-    
+
     const grupos = {}
-    
+
     props.ventas.data.forEach(venta => {
         const sucursalNombre = venta.sucursal_nombre || 'Sin sucursal'
         const sucursalId = venta.IdClienteSucursal || 0
-        
+
         if (!grupos[sucursalId]) {
             grupos[sucursalId] = {
                 id: sucursalId,
@@ -81,11 +82,11 @@ const ventasAgrupadas = computed(() => {
                 total: 0
             }
         }
-        
+
         grupos[sucursalId].ventas.push(venta)
-        grupos[sucursalId].total += venta.ImporteVenta || 0
+        grupos[sucursalId].total += Number(venta.ImporteVenta) || 0
     })
-    
+
     return grupos
 })
 
@@ -96,13 +97,13 @@ const sucursalesConVentas = computed(() => {
 const actualizarExpandidas = () => {
     const grupos = ventasAgrupadas.value
     const idsActuales = Object.keys(grupos)
-    
+
     idsActuales.forEach(id => {
         if (sucursalesExpandidas.value[id] === undefined) {
             sucursalesExpandidas.value[id] = true
         }
     })
-    
+
     Object.keys(sucursalesExpandidas.value).forEach(id => {
         if (!idsActuales.includes(id)) {
             delete sucursalesExpandidas.value[id]
@@ -114,9 +115,9 @@ const actualizarExpandidas = () => {
 const sucursalesDisponibles = computed(() => {
     if (!props.sucursales) return []
     if (!sucursalBusqueda.value) return props.sucursales
-    
+
     const termino = sucursalBusqueda.value.toLowerCase()
-    return props.sucursales.filter(s => 
+    return props.sucursales.filter(s =>
         s.nombre?.toLowerCase().includes(termino) ||
         (s.numero && s.numero.toString().includes(termino))
     )
@@ -124,7 +125,7 @@ const sucursalesDisponibles = computed(() => {
 
 const sucursalNombre = computed(() => {
     if (!sucursalId.value) return ''
-    const suc = props.sucursales?.find(s => s.id === sucursalId.value)
+    const suc = props.sucursales?.find(s => s.id == sucursalId.value)
     return suc?.nombre || ''
 })
 
@@ -146,16 +147,16 @@ const limpiarSucursal = () => {
 const vendedoresDisponibles = computed(() => {
     if (!props.vendedores) return []
     if (!vendedorBusqueda.value) return props.vendedores
-    
+
     const termino = vendedorBusqueda.value.toLowerCase()
-    return props.vendedores.filter(v => 
+    return props.vendedores.filter(v =>
         v.nombre_completo?.toLowerCase().includes(termino)
     )
 })
 
 const vendedorNombre = computed(() => {
     if (!vendedorId.value) return ''
-    const ven = props.vendedores?.find(v => v.id === vendedorId.value)
+    const ven = props.vendedores?.find(v => v.id == vendedorId.value)
     return ven?.nombre_completo || ''
 })
 
@@ -177,16 +178,16 @@ const limpiarVendedor = () => {
 const comisionistasDisponibles = computed(() => {
     if (!props.comisionistas) return []
     if (!comisionistaBusqueda.value) return props.comisionistas
-    
+
     const termino = comisionistaBusqueda.value.toLowerCase()
-    return props.comisionistas.filter(c => 
+    return props.comisionistas.filter(c =>
         c.nombre?.toLowerCase().includes(termino)
     )
 })
 
 const comisionistaNombre = computed(() => {
     if (!comisionistaId.value) return ''
-    const com = props.comisionistas?.find(c => c.id === comisionistaId.value)
+    const com = props.comisionistas?.find(c => c.id == comisionistaId.value)
     return com?.nombre || ''
 })
 
@@ -210,9 +211,10 @@ const aplicarFiltros = () => {
         sucursal_id: sucursalId.value,
         vendedor_id: vendedorId.value,
         comisionista_id: comisionistaId.value,
+        nit: nit.value,
         search: search.value,
     }
-    
+
     router.get('/gestion/reportes/informe-ventas', params, {
         preserveState: true,
         preserveScroll: true,
@@ -231,8 +233,23 @@ const limpiarFiltros = () => {
     vendedorBusqueda.value = ''
     comisionistaId.value = ''
     comisionistaBusqueda.value = ''
+    nit.value = ''
     search.value = ''
     aplicarFiltros()
+}
+
+// 📤 EXPORTAR EXCEL (respeta filtros activos)
+const exportarExcel = () => {
+    const params = new URLSearchParams()
+    if (sucursalId.value) params.append('sucursal_id', sucursalId.value)
+    if (vendedorId.value) params.append('vendedor_id', vendedorId.value)
+    if (comisionistaId.value) params.append('comisionista_id', comisionistaId.value)
+    if (nit.value) params.append('nit', nit.value)
+    if (search.value) params.append('search', search.value)
+
+    const qs = params.toString()
+    const url = '/gestion/reportes/informe-ventas/exportar-excel' + (qs ? `?${qs}` : '')
+    window.open(url, '_blank')
 }
 
 // 🔥 REIMPRIMIR FACTURA
@@ -279,16 +296,50 @@ const handleClickOutside = (event) => {
     if (sucursalContainer && !sucursalContainer.contains(event.target)) {
         mostrarSucursales.value = false
     }
-    
+
     const vendedorContainer = document.querySelector('.vendedor-autocomplete')
     if (vendedorContainer && !vendedorContainer.contains(event.target)) {
         mostrarVendedores.value = false
     }
-    
+
     const comisionistaContainer = document.querySelector('.comisionista-autocomplete')
     if (comisionistaContainer && !comisionistaContainer.contains(event.target)) {
         mostrarComisionistas.value = false
     }
+}
+
+// ==================== SINCRONIZAR FILTROS ====================
+const sincronizarFiltros = (nuevos) => {
+    // Sucursal
+    sucursalId.value = nuevos?.sucursal_id ?? ''
+    if (sucursalId.value) {
+        const suc = props.sucursales?.find(s => s.id == sucursalId.value)
+        sucursalBusqueda.value = suc ? suc.nombre : ''
+    } else {
+        sucursalBusqueda.value = ''
+    }
+
+    // Vendedor
+    vendedorId.value = nuevos?.vendedor_id ?? ''
+    if (vendedorId.value) {
+        const ven = props.vendedores?.find(v => v.id == vendedorId.value)
+        vendedorBusqueda.value = ven ? ven.nombre_completo : ''
+    } else {
+        vendedorBusqueda.value = ''
+    }
+
+    // Comisionista
+    comisionistaId.value = nuevos?.comisionista_id ?? ''
+    if (comisionistaId.value) {
+        const com = props.comisionistas?.find(c => c.id == comisionistaId.value)
+        comisionistaBusqueda.value = com ? com.nombre : ''
+    } else {
+        comisionistaBusqueda.value = ''
+    }
+
+    // NIT y búsqueda
+    nit.value = nuevos?.nit ?? ''
+    search.value = nuevos?.search ?? ''
 }
 
 // ==================== LIFECYCLE ====================
@@ -296,22 +347,9 @@ onMounted(() => {
     handleResize()
     window.addEventListener('resize', handleResize)
     document.addEventListener('click', handleClickOutside)
-    
-    if (sucursalId.value) {
-        const sucursal = props.sucursales?.find(s => s.id === sucursalId.value)
-        if (sucursal) sucursalBusqueda.value = sucursal.nombre
-    }
-    
-    if (vendedorId.value) {
-        const vendedor = props.vendedores?.find(v => v.id === vendedorId.value)
-        if (vendedor) vendedorBusqueda.value = vendedor.nombre_completo
-    }
-    
-    if (comisionistaId.value) {
-        const comisionista = props.comisionistas?.find(c => c.id === comisionistaId.value)
-        if (comisionista) comisionistaBusqueda.value = comisionista.nombre
-    }
-    
+
+    sincronizarFiltros(props.filtros)
+
     setTimeout(() => {
         actualizarExpandidas()
     }, 100)
@@ -324,6 +362,10 @@ onUnmounted(() => {
 
 watch(() => props.ventas?.data, () => {
     actualizarExpandidas()
+}, { deep: true })
+
+watch(() => props.filtros, (nuevos) => {
+    sincronizarFiltros(nuevos)
 }, { deep: true })
 </script>
 
@@ -346,7 +388,7 @@ watch(() => props.ventas?.data, () => {
                     <div class="flex items-center gap-2 text-xs text-gray-500 bg-white px-3 py-1.5 rounded-lg shadow-sm">
                         <i class="fas fa-store text-primary-500"></i>
                         <span class="truncate max-w-[150px] sm:max-w-xs">
-                            {{ sucursales.find(s => s.id === sucursalId)?.nombre || 'Todas las sucursales' }}
+                            {{ sucursales.find(s => s.id == sucursalId)?.nombre || 'Todas las sucursales' }}
                         </span>
                     </div>
                 </div>
@@ -368,9 +410,9 @@ watch(() => props.ventas?.data, () => {
                             </div>
                         </div>
                     </div>
-                    
+
                     <!-- Por Sucursal -->
-                    <div v-for="suc in estadisticas.por_sucursal" :key="suc.sucursal_id" 
+                    <div v-for="suc in estadisticas.por_sucursal" :key="suc.sucursal_id"
                         class="bg-white rounded-xl shadow-sm p-2.5 border-l-2"
                         :class="suc.sucursal_id == estadisticas.sucursal_seleccionada ? 'border-primary-500 bg-primary-50' : 'border-gray-300'"
                     >
@@ -394,13 +436,14 @@ watch(() => props.ventas?.data, () => {
 
                 <!-- ==================== FILTROS ==================== -->
                 <div class="bg-white rounded-xl shadow-sm p-3 mb-4">
-                    <div class="flex flex-wrap items-end gap-2">
-                        
+                    <!-- Fila 1: Campos de filtro -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+
                         <!-- Sucursal -->
-                        <div class="sucursal-autocomplete flex-1 min-w-[140px] max-w-[200px]">
+                        <div class="sucursal-autocomplete">
                             <label class="text-[10px] text-gray-500 font-medium block mb-0.5">Sucursal</label>
                             <div class="relative">
-                                <input 
+                                <input
                                     type="text"
                                     v-model="sucursalBusqueda"
                                     @focus="mostrarSucursales = true"
@@ -409,7 +452,7 @@ watch(() => props.ventas?.data, () => {
                                     placeholder="Todas..."
                                     autocomplete="off"
                                 />
-                                <button 
+                                <button
                                     v-if="sucursalBusqueda"
                                     @click="limpiarSucursal"
                                     class="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
@@ -417,18 +460,18 @@ watch(() => props.ventas?.data, () => {
                                 >
                                     <i class="fas fa-times text-[10px]"></i>
                                 </button>
-                                
-                                <div v-if="mostrarSucursales && sucursalesDisponibles.length > 0" 
+
+                                <div v-if="mostrarSucursales && sucursalesDisponibles.length > 0"
                                     class="absolute z-20 mt-1 w-full bg-white border border-gray-200 rounded-md shadow-lg max-h-48 overflow-y-auto">
-                                    <div 
-                                        v-for="suc in sucursalesDisponibles" 
+                                    <div
+                                        v-for="suc in sucursalesDisponibles"
                                         :key="suc.id"
                                         @mousedown.prevent="seleccionarSucursal(suc)"
                                         class="px-2.5 py-1.5 cursor-pointer hover:bg-primary-50 text-xs flex justify-between items-center border-b border-gray-100 last:border-0"
-                                        :class="sucursalId === suc.id ? 'bg-primary-50' : ''"
+                                        :class="sucursalId == suc.id ? 'bg-primary-50' : ''"
                                     >
                                         <span class="truncate">{{ suc.nombre }}</span>
-                                        <span v-if="sucursalId === suc.id" class="text-primary-600">
+                                        <span v-if="sucursalId == suc.id" class="text-primary-600">
                                             <i class="fas fa-check-circle text-[10px]"></i>
                                         </span>
                                     </div>
@@ -443,10 +486,10 @@ watch(() => props.ventas?.data, () => {
                         </div>
 
                         <!-- Vendedor -->
-                        <div class="vendedor-autocomplete flex-1 min-w-[140px] max-w-[200px]">
+                        <div class="vendedor-autocomplete">
                             <label class="text-[10px] text-gray-500 font-medium block mb-0.5">Vendedor</label>
                             <div class="relative">
-                                <input 
+                                <input
                                     type="text"
                                     v-model="vendedorBusqueda"
                                     @focus="mostrarVendedores = true"
@@ -455,7 +498,7 @@ watch(() => props.ventas?.data, () => {
                                     placeholder="Todos..."
                                     autocomplete="off"
                                 />
-                                <button 
+                                <button
                                     v-if="vendedorBusqueda"
                                     @click="limpiarVendedor"
                                     class="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
@@ -463,18 +506,18 @@ watch(() => props.ventas?.data, () => {
                                 >
                                     <i class="fas fa-times text-[10px]"></i>
                                 </button>
-                                
-                                <div v-if="mostrarVendedores && vendedoresDisponibles.length > 0" 
+
+                                <div v-if="mostrarVendedores && vendedoresDisponibles.length > 0"
                                     class="absolute z-20 mt-1 w-full bg-white border border-gray-200 rounded-md shadow-lg max-h-48 overflow-y-auto">
-                                    <div 
-                                        v-for="ven in vendedoresDisponibles" 
+                                    <div
+                                        v-for="ven in vendedoresDisponibles"
                                         :key="ven.id"
                                         @mousedown.prevent="seleccionarVendedor(ven)"
                                         class="px-2.5 py-1.5 cursor-pointer hover:bg-primary-50 text-xs flex justify-between items-center border-b border-gray-100 last:border-0"
-                                        :class="vendedorId === ven.id ? 'bg-primary-50' : ''"
+                                        :class="vendedorId == ven.id ? 'bg-primary-50' : ''"
                                     >
                                         <span class="truncate">{{ ven.nombre_completo }}</span>
-                                        <span v-if="vendedorId === ven.id" class="text-primary-600">
+                                        <span v-if="vendedorId == ven.id" class="text-primary-600">
                                             <i class="fas fa-check-circle text-[10px]"></i>
                                         </span>
                                     </div>
@@ -489,10 +532,10 @@ watch(() => props.ventas?.data, () => {
                         </div>
 
                         <!-- Comisionista -->
-                        <div class="comisionista-autocomplete flex-1 min-w-[140px] max-w-[200px]">
+                        <div class="comisionista-autocomplete">
                             <label class="text-[10px] text-gray-500 font-medium block mb-0.5">Comisionista</label>
                             <div class="relative">
-                                <input 
+                                <input
                                     type="text"
                                     v-model="comisionistaBusqueda"
                                     @focus="mostrarComisionistas = true"
@@ -501,7 +544,7 @@ watch(() => props.ventas?.data, () => {
                                     placeholder="Todos..."
                                     autocomplete="off"
                                 />
-                                <button 
+                                <button
                                     v-if="comisionistaBusqueda"
                                     @click="limpiarComisionista"
                                     class="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
@@ -509,18 +552,18 @@ watch(() => props.ventas?.data, () => {
                                 >
                                     <i class="fas fa-times text-[10px]"></i>
                                 </button>
-                                
-                                <div v-if="mostrarComisionistas && comisionistasDisponibles.length > 0" 
+
+                                <div v-if="mostrarComisionistas && comisionistasDisponibles.length > 0"
                                     class="absolute z-20 mt-1 w-full bg-white border border-gray-200 rounded-md shadow-lg max-h-48 overflow-y-auto">
-                                    <div 
-                                        v-for="com in comisionistasDisponibles" 
+                                    <div
+                                        v-for="com in comisionistasDisponibles"
                                         :key="com.id"
                                         @mousedown.prevent="seleccionarComisionista(com)"
                                         class="px-2.5 py-1.5 cursor-pointer hover:bg-primary-50 text-xs flex justify-between items-center border-b border-gray-100 last:border-0"
-                                        :class="comisionistaId === com.id ? 'bg-primary-50' : ''"
+                                        :class="comisionistaId == com.id ? 'bg-primary-50' : ''"
                                     >
                                         <span class="truncate">{{ com.nombre }}</span>
-                                        <span v-if="comisionistaId === com.id" class="text-primary-600">
+                                        <span v-if="comisionistaId == com.id" class="text-primary-600">
                                             <i class="fas fa-check-circle text-[10px]"></i>
                                         </span>
                                     </div>
@@ -534,76 +577,96 @@ watch(() => props.ventas?.data, () => {
                             </div>
                         </div>
 
-                        <!-- Búsqueda -->
-                        <div class="flex-1 min-w-[160px] max-w-[240px]">
-                            <label class="text-[10px] text-gray-500 font-medium block mb-0.5">N° Factura</label>
-                            <div class="flex gap-1.5">
-                                <input 
-                                    v-model="search"
-                                    type="text"
-                                    placeholder="N°"
-                                    class="flex-1 border border-gray-300 rounded-md px-2.5 py-1 text-sm focus:ring-primary-500 focus:border-primary-500 outline-none min-w-0"
-                                    @keyup.enter="aplicarFiltros"
-                                />
-                                
-                                <button 
-                                    @click="aplicarFiltros"
-                                    class="bg-primary-600 hover:bg-primary-700 text-white px-3 py-1 rounded-md text-xs font-medium transition flex-shrink-0 flex items-center justify-center gap-1.5"
-                                    title="Buscar"
-                                >
-                                    <i class="fas fa-search text-[10px]"></i>
-                                    <span>Buscar</span>
-                                </button>
-                                
-                                <button 
-                                    @click="limpiarFiltros"
-                                    class="bg-gray-200 hover:bg-gray-300 text-gray-700 px-3 py-1 rounded-md text-xs font-medium transition flex-shrink-0 flex items-center justify-center gap-1.5"
-                                    title="Limpiar filtros"
-                                >
-                                    <i class="fas fa-eraser text-[10px]"></i>
-                                    <span>Limpiar</span>
-                                </button>
-                            </div>
+                        <!-- NIT -->
+                        <div>
+                            <label class="text-[10px] text-gray-500 font-medium block mb-0.5">NIT</label>
+                            <input
+                                v-model="nit"
+                                type="text"
+                                placeholder="Buscar NIT..."
+                                class="w-full border border-gray-300 rounded-md px-2.5 py-1 text-sm focus:ring-primary-500 focus:border-primary-500 outline-none"
+                                @keyup.enter="aplicarFiltros"
+                            />
                         </div>
 
+                        <!-- N° Factura -->
+                        <div>
+                            <label class="text-[10px] text-gray-500 font-medium block mb-0.5">N° Factura</label>
+                            <input
+                                v-model="search"
+                                type="text"
+                                placeholder="N°"
+                                class="w-full border border-gray-300 rounded-md px-2.5 py-1 text-sm focus:ring-primary-500 focus:border-primary-500 outline-none"
+                                @keyup.enter="aplicarFiltros"
+                            />
+                        </div>
                     </div>
-                    
-                    <!-- Botones Expandir/Contraer -->
-                    <div class="flex flex-wrap gap-2 mt-3 pt-3 border-t border-gray-200">
-                        <button 
-                            @click="expandirTodas"
-                            class="text-[10px] bg-primary-100 hover:bg-primary-200 text-primary-700 px-2.5 py-1 rounded-md transition flex items-center gap-1"
+
+                    <!-- Fila 2: Botones de acción -->
+                    <div class="flex flex-wrap items-center gap-2 mt-3 pt-3 border-t border-gray-200">
+                        <button
+                            @click="aplicarFiltros"
+                            class="bg-primary-600 hover:bg-primary-700 text-white px-3 py-1 rounded-md text-xs font-medium transition flex items-center gap-1.5"
+                            title="Buscar"
                         >
-                            <i class="fas fa-plus-circle text-[8px]"></i>
-                            Expandir todo
+                            <i class="fas fa-search text-[10px]"></i>
+                            <span>Buscar</span>
                         </button>
-                        <button 
-                            @click="contraerTodas"
-                            class="text-[10px] bg-gray-100 hover:bg-gray-200 text-gray-700 px-2.5 py-1 rounded-md transition flex items-center gap-1"
+
+                        <button
+                            @click="limpiarFiltros"
+                            class="bg-gray-200 hover:bg-gray-300 text-gray-700 px-3 py-1 rounded-md text-xs font-medium transition flex items-center gap-1.5"
+                            title="Limpiar filtros"
                         >
-                            <i class="fas fa-minus-circle text-[8px]"></i>
-                            Contraer todo
+                            <i class="fas fa-eraser text-[10px]"></i>
+                            <span>Limpiar</span>
                         </button>
-                        <span class="text-[10px] text-gray-400 ml-auto self-center hidden sm:inline">
-                            {{ sucursalesConVentas.length }} sucursal(es)
-                        </span>
+
+                        <button
+                            @click="exportarExcel"
+                            class="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1 rounded-md text-xs font-medium transition flex items-center gap-1.5"
+                            title="Exportar a Excel"
+                        >
+                            <i class="fas fa-file-excel text-[10px]"></i>
+                            <span>Excel</span>
+                        </button>
+
+                        <div class="flex flex-wrap gap-2 ml-auto">
+                            <button
+                                @click="expandirTodas"
+                                class="text-[10px] bg-primary-100 hover:bg-primary-200 text-primary-700 px-2.5 py-1 rounded-md transition flex items-center gap-1"
+                            >
+                                <i class="fas fa-plus-circle text-[8px]"></i>
+                                Expandir todo
+                            </button>
+                            <button
+                                @click="contraerTodas"
+                                class="text-[10px] bg-gray-100 hover:bg-gray-200 text-gray-700 px-2.5 py-1 rounded-md transition flex items-center gap-1"
+                            >
+                                <i class="fas fa-minus-circle text-[8px]"></i>
+                                Contraer todo
+                            </button>
+                            <span class="text-[10px] text-gray-400 self-center hidden sm:inline">
+                                {{ sucursalesConVentas.length }} sucursal(es)
+                            </span>
+                        </div>
                     </div>
                 </div>
 
                 <!-- ==================== GRID AGRUPADA POR SUCURSAL ==================== -->
                 <div v-for="grupo in sucursalesConVentas" :key="grupo.id" class="mb-3">
-                    
+
                     <!-- Encabezado de Sucursal -->
-                    <div 
+                    <div
                         @click="toggleSucursal(grupo.id)"
                         class="flex flex-wrap items-center justify-between gap-2 bg-primary-50 rounded-t-lg px-3 py-2 border border-primary-200 cursor-pointer hover:bg-primary-100 transition"
                     >
                         <div class="flex items-center gap-1.5 min-w-0 flex-1">
-                            <i 
+                            <i
                                 class="text-primary-600 text-[10px] transition-transform duration-200 flex-shrink-0"
                                 :class="sucursalesExpandidas[grupo.id] ? 'fas fa-chevron-down' : 'fas fa-chevron-right'"
                             ></i>
-                            
+
                             <i class="fas fa-store text-primary-600 text-xs flex-shrink-0"></i>
                             <h2 class="font-bold text-primary-800 text-xs truncate">{{ grupo.nombre }}</h2>
                             <span class="text-[9px] text-primary-600 bg-primary-100 px-1.5 py-0.5 rounded-full flex-shrink-0">
@@ -616,7 +679,7 @@ watch(() => props.ventas?.data, () => {
                     </div>
 
                     <!-- Tabla de ventas -->
-                    <transition 
+                    <transition
                         enter-active-class="transition-all duration-300 ease-in-out"
                         enter-from-class="max-h-0 opacity-0 overflow-hidden"
                         enter-to-class="max-h-[5000px] opacity-100 overflow-hidden"
@@ -625,7 +688,7 @@ watch(() => props.ventas?.data, () => {
                         leave-to-class="max-h-0 opacity-0 overflow-hidden"
                     >
                         <div v-if="sucursalesExpandidas[grupo.id]" class="bg-white rounded-b-lg shadow-sm overflow-hidden border border-t-0 border-primary-200">
-                            
+
                             <!-- DESKTOP: Tabla -->
                             <div class="hidden md:block overflow-x-auto">
                                 <table class="min-w-full divide-y divide-gray-200">
@@ -671,7 +734,7 @@ watch(() => props.ventas?.data, () => {
                                                 {{ venta.sucursal_nombre }}
                                             </td>
                                             <td class="px-3 py-2 text-center">
-                                                <button 
+                                                <button
                                                     @click.stop="reimprimirFactura(venta.IdVentas)"
                                                     class="inline-flex items-center gap-1 bg-primary-600 hover:bg-primary-700 text-white px-2.5 py-1 rounded-md text-[10px] font-medium transition"
                                                     title="Reimprimir factura"
@@ -712,7 +775,7 @@ watch(() => props.ventas?.data, () => {
                                         </div>
                                         <div class="flex flex-col items-end gap-1 flex-shrink-0">
                                             <span class="text-xs font-bold text-primary-700">{{ Number(venta.ImporteVenta).toFixed(2) }} Bs</span>
-                                            <button 
+                                            <button
                                                 @click.stop="reimprimirFactura(venta.IdVentas)"
                                                 class="inline-flex items-center gap-1 bg-primary-600 hover:bg-primary-700 text-white px-2 py-0.5 rounded-md text-[9px] font-medium transition"
                                                 title="Reimprimir factura"
@@ -741,8 +804,8 @@ watch(() => props.ventas?.data, () => {
                         Mostrando {{ props.ventas.from || 0 }} - {{ props.ventas.to || 0 }} de {{ props.ventas.total || 0 }}
                     </p>
                     <div class="flex gap-1 flex-wrap justify-center">
-                        <button 
-                            v-for="link in props.ventas.links" 
+                        <button
+                            v-for="link in props.ventas.links"
                             :key="link.label"
                             v-html="link.label"
                             @click="link.url && router.get(link.url)"
