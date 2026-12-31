@@ -374,6 +374,7 @@ class HistorialPagosQRController extends Controller
             $noEncontradosLocal = 0;
             $noMarcadosPagados = 0;
             $diferencias = [];
+            $detalles = [];
 
             foreach ($pagosBanco as $pagoBanco) {
                 // ✅ Solo pagos realmente pagados (orderState = 2)
@@ -390,6 +391,16 @@ class HistorialPagosQRController extends Controller
                     ?? $qrsPedidos->get($qrId)
                     ?? $qrsBilletera->get($qrId);
 
+                $detalleBase = [
+                    'qrId' => $qrId,
+                    'transactionId' => $pagoBanco['transactionId'] ?? null,
+                    'amount' => (float) ($pagoBanco['amount'] ?? 0),
+                    'currency' => $pagoBanco['currency'] ?? 'BOB',
+                    'payDate' => $pagoBanco['payDate'] ?? null,
+                    'bankName' => $pagoBanco['bankName'] ?? '—',
+                    'reference' => $pagoBanco['description'] ?? '—',
+                ];
+
                 if (!$pagoLocal) {
                     $noEncontradosLocal++;
                     $diferencias[] = [
@@ -398,11 +409,21 @@ class HistorialPagosQRController extends Controller
                         'monto' => $pagoBanco['amount'] ?? null,
                         'fecha' => $pagoBanco['payDate'] ?? null,
                     ];
+                    $detalles[] = array_merge($detalleBase, [
+                        'resultado' => 'NO_ENCONTRADO_LOCAL',
+                        'mensaje' => 'El banco reportó este pago pero no existe en tu sistema.',
+                        'estadoLocal' => null,
+                    ]);
                     continue;
                 }
 
                 if ($pagoLocal->Estado === 'PAGADO' && $pagoLocal->Conciliado) {
                     $conciliados++;
+                    $detalles[] = array_merge($detalleBase, [
+                        'resultado' => 'CONCILIADO',
+                        'mensaje' => 'Ya estaba pagado y conciliado.',
+                        'estadoLocal' => 'PAGADO',
+                    ]);
                     continue;
                 }
 
@@ -417,12 +438,22 @@ class HistorialPagosQRController extends Controller
                         'StatusQRCodeBanco' => 1,
                     ]);
                     $noMarcadosPagados++;
+                    $detalles[] = array_merge($detalleBase, [
+                        'resultado' => 'MARCADO_PAGADO',
+                        'mensaje' => 'Estaba pendiente en tu sistema; se marcó como PAGADO.',
+                        'estadoLocal' => $pagoLocal->Estado,
+                    ]);
                 } else {
                     $pagoLocal->update([
                         'Conciliado' => 1,
                         'FechaConciliacion' => now(),
                     ]);
                     $conciliados++;
+                    $detalles[] = array_merge($detalleBase, [
+                        'resultado' => 'CONCILIADO',
+                        'mensaje' => 'Ya estaba pagado; se marcó como conciliado.',
+                        'estadoLocal' => 'PAGADO',
+                    ]);
                 }
             }
 
@@ -436,6 +467,7 @@ class HistorialPagosQRController extends Controller
                     'marcados_pagados' => $noMarcadosPagados,
                 ],
                 'diferencias' => $diferencias,
+                'detalles' => $detalles,
             ]);
 
         } catch (\Exception $e) {

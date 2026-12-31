@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, inject, onMounted, onUnmounted } from 'vue'
+import { ref, inject, onMounted, onUnmounted } from 'vue'
 import { router } from '@inertiajs/vue3'
 import axios from 'axios'
 import AppLayout from '@/Layouts/AppLayout.vue'
@@ -237,6 +237,22 @@ const nombreOrderState = (state) => {
     }[state] || 'DESCONOCIDO'
 }
 
+const colorResultadoConciliacion = (resultado) => {
+    return {
+        'CONCILIADO': 'bg-emerald-100 text-emerald-700 border-emerald-300',
+        'MARCADO_PAGADO': 'bg-blue-100 text-blue-700 border-blue-300',
+        'NO_ENCONTRADO_LOCAL': 'bg-amber-100 text-amber-700 border-amber-300',
+    }[resultado] || 'bg-gray-100 text-gray-600 border-gray-300'
+}
+
+const nombreResultadoConciliacion = (resultado) => {
+    return {
+        'CONCILIADO': 'COINCIDE',
+        'MARCADO_PAGADO': 'CORREGIDO',
+        'NO_ENCONTRADO_LOCAL': 'HUÉRFANO',
+    }[resultado] || 'DESCONOCIDO'
+}
+
 onMounted(() => {
     handleResize()
     window.addEventListener('resize', handleResize)
@@ -274,7 +290,6 @@ onUnmounted(() => {
                             <p class="text-sm font-bold text-gray-800">{{ stats.total || 0 }}</p>
                         </div>
                     </div>
-
                     <div class="bg-white rounded-xl shadow-sm p-2.5 border border-gray-200 flex items-center gap-2">
                         <div class="w-8 h-8 rounded-lg bg-blue-100 text-blue-600 flex items-center justify-center flex-shrink-0">
                             <i class="fas fa-clock text-xs"></i>
@@ -284,7 +299,6 @@ onUnmounted(() => {
                             <p class="text-sm font-bold text-gray-800">{{ stats.activos || 0 }}</p>
                         </div>
                     </div>
-
                     <div class="bg-white rounded-xl shadow-sm p-2.5 border border-gray-200 flex items-center gap-2">
                         <div class="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-600 flex items-center justify-center flex-shrink-0">
                             <i class="fas fa-check-circle text-xs"></i>
@@ -294,7 +308,6 @@ onUnmounted(() => {
                             <p class="text-sm font-bold text-gray-800">{{ stats.pagados || 0 }}</p>
                         </div>
                     </div>
-
                     <div class="bg-white rounded-xl shadow-sm p-2.5 border border-gray-200 flex items-center gap-2">
                         <div class="w-8 h-8 rounded-lg bg-gray-100 text-gray-600 flex items-center justify-center flex-shrink-0">
                             <i class="fas fa-times-circle text-xs"></i>
@@ -304,7 +317,6 @@ onUnmounted(() => {
                             <p class="text-sm font-bold text-gray-800">{{ stats.anulados || 0 }}</p>
                         </div>
                     </div>
-
                     <div class="bg-white rounded-xl shadow-sm p-2.5 border border-amber-200 flex items-center gap-2">
                         <div class="w-8 h-8 rounded-lg bg-amber-100 text-amber-600 flex items-center justify-center flex-shrink-0">
                             <i class="fas fa-exclamation-triangle text-xs"></i>
@@ -314,7 +326,6 @@ onUnmounted(() => {
                             <p class="text-sm font-bold text-amber-600">{{ stats.huerfanos || 0 }}</p>
                         </div>
                     </div>
-
                     <div class="bg-white rounded-xl shadow-sm p-2.5 border border-emerald-200 flex items-center gap-2">
                         <div class="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-600 flex items-center justify-center flex-shrink-0">
                             <i class="fas fa-money-bill-wave text-xs"></i>
@@ -592,7 +603,6 @@ onUnmounted(() => {
                         </div>
                     </div>
 
-                    <!-- ✅ TABLA BANCO CORREGIDA (Fix 5) -->
                     <div class="bg-white rounded-xl shadow-sm overflow-hidden border border-gray-200">
                         <div v-if="pagosBanco.length === 0" class="text-center py-10">
                             <i class="fas fa-inbox text-3xl text-gray-300 mb-2 block"></i>
@@ -641,7 +651,7 @@ onUnmounted(() => {
                 </div>
 
                 <div v-show="tabActual === 'conciliacion'">
-                    
+
                     <div class="bg-white rounded-xl shadow-sm p-3 mb-4">
                         <div class="flex items-center gap-2.5 mb-3">
                             <div class="w-8 h-8 bg-emerald-100 rounded-lg flex items-center justify-center flex-shrink-0">
@@ -683,65 +693,104 @@ onUnmounted(() => {
                             </div>
                         </div>
 
-                        <div v-if="resultadoConciliacion" class="bg-emerald-50 border border-emerald-200 rounded-lg p-2.5 mb-3">
-                            <div class="flex items-center gap-2 mb-2.5">
-                                <span class="w-5 h-5 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center flex-shrink-0">2</span>
-                                <p class="text-[10px] font-bold text-emerald-800">Resultado</p>
-                                <i class="fas fa-check-circle text-emerald-600 ml-auto text-xs"></i>
+                        <!-- RESULTADO -->
+                        <div v-if="resultadoConciliacion" class="bg-emerald-50 border border-emerald-200 rounded-lg p-3 mb-3">
+                            <div class="flex items-center gap-2 mb-3">
+                                <span class="w-6 h-6 rounded-full bg-emerald-600 text-white text-[11px] font-bold flex items-center justify-center flex-shrink-0">2</span>
+                                <p class="text-xs font-bold text-emerald-800">Resultado de la Conciliación</p>
+                                <i class="fas fa-check-circle text-emerald-600 ml-auto text-sm"></i>
                             </div>
 
-                            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 mb-2.5">
+                            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3">
                                 <div class="bg-white rounded-lg p-2 border border-gray-200 flex items-center gap-2">
-                                    <div class="w-7 h-7 rounded-full bg-gray-100 text-gray-600 flex items-center justify-center flex-shrink-0">
-                                        <i class="fas fa-university text-[10px]"></i>
+                                    <div class="w-8 h-8 rounded-full bg-gray-100 text-gray-600 flex items-center justify-center flex-shrink-0">
+                                        <i class="fas fa-university text-xs"></i>
                                     </div>
                                     <div class="min-w-0">
-                                        <p class="text-[8px] text-gray-500 uppercase font-semibold">Banco</p>
-                                        <p class="text-sm font-bold text-gray-800">{{ resultadoConciliacion.resumen.pagos_banco }}</p>
+                                        <p class="text-[8px] text-gray-500 uppercase font-semibold">Pagos del banco</p>
+                                        <p class="text-base font-bold text-gray-800">{{ resultadoConciliacion.resumen.pagos_banco }}</p>
                                     </div>
                                 </div>
-
                                 <div class="bg-white rounded-lg p-2 border border-emerald-300 flex items-center gap-2">
-                                    <div class="w-7 h-7 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center flex-shrink-0">
-                                        <i class="fas fa-check-circle text-[10px]"></i>
+                                    <div class="w-8 h-8 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center flex-shrink-0">
+                                        <i class="fas fa-check-circle text-xs"></i>
                                     </div>
                                     <div class="min-w-0">
                                         <p class="text-[8px] text-emerald-700 uppercase font-semibold">Coinciden</p>
-                                        <p class="text-sm font-bold text-emerald-600">{{ resultadoConciliacion.resumen.conciliados }}</p>
+                                        <p class="text-base font-bold text-emerald-600">{{ resultadoConciliacion.resumen.conciliados }}</p>
                                     </div>
                                 </div>
-
                                 <div class="bg-white rounded-lg p-2 border border-blue-300 flex items-center gap-2">
-                                    <div class="w-7 h-7 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center flex-shrink-0">
-                                        <i class="fas fa-sync text-[10px]"></i>
+                                    <div class="w-8 h-8 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center flex-shrink-0">
+                                        <i class="fas fa-sync text-xs"></i>
                                     </div>
                                     <div class="min-w-0">
-                                        <p class="text-[8px] text-blue-700 uppercase font-semibold">Marcados</p>
-                                        <p class="text-sm font-bold text-blue-600">{{ resultadoConciliacion.resumen.marcados_pagados }}</p>
+                                        <p class="text-[8px] text-blue-700 uppercase font-semibold">Corregidos</p>
+                                        <p class="text-base font-bold text-blue-600">{{ resultadoConciliacion.resumen.marcados_pagados }}</p>
                                     </div>
                                 </div>
-
                                 <div class="bg-white rounded-lg p-2 border border-amber-300 flex items-center gap-2">
-                                    <div class="w-7 h-7 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center flex-shrink-0">
-                                        <i class="fas fa-exclamation-triangle text-[10px]"></i>
+                                    <div class="w-8 h-8 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center flex-shrink-0">
+                                        <i class="fas fa-exclamation-triangle text-xs"></i>
                                     </div>
                                     <div class="min-w-0">
                                         <p class="text-[8px] text-amber-700 uppercase font-semibold">Huérfanos</p>
-                                        <p class="text-sm font-bold text-amber-600">{{ resultadoConciliacion.resumen.no_encontrados_local }}</p>
+                                        <p class="text-base font-bold text-amber-600">{{ resultadoConciliacion.resumen.no_encontrados_local }}</p>
                                     </div>
                                 </div>
                             </div>
 
-                            <div class="bg-white rounded-lg p-2 border border-emerald-200">
-                                <p class="text-[10px] text-gray-700 leading-relaxed">
+                            <div class="bg-white rounded-lg p-2.5 border border-emerald-200 mb-3">
+                                <p class="text-[11px] text-gray-700 leading-relaxed">
                                     <i class="fas fa-info-circle text-emerald-600 mr-1"></i>
                                     <strong>¿Qué significa?</strong>
-                                    Se encontraron {{ resultadoConciliacion.resumen.pagos_banco }} pagos en el banco.
-                                    <span class="text-emerald-700 font-semibold">{{ resultadoConciliacion.resumen.conciliados }} ya coincidían</span>,
-                                    <span class="text-blue-700 font-semibold">{{ resultadoConciliacion.resumen.marcados_pagados }} fueron corregidos</span>
-                                    y
-                                    <span class="text-amber-700 font-semibold">{{ resultadoConciliacion.resumen.no_encontrados_local }} no están en tu sistema</span>.
+                                    El banco reportó <strong>{{ resultadoConciliacion.resumen.pagos_banco }}</strong> pago(s) para esta fecha.
+                                    De ellos, <strong class="text-emerald-700">{{ resultadoConciliacion.resumen.conciliados }}</strong> ya coincidían con tu sistema,
+                                    <strong class="text-blue-700">{{ resultadoConciliacion.resumen.marcados_pagados }}</strong> se corrigieron (estaban pendientes y se marcaron como pagados)
+                                    y <strong class="text-amber-700">{{ resultadoConciliacion.resumen.no_encontrados_local }}</strong> no existen en tu sistema.
                                 </p>
+                            </div>
+
+                            <div v-if="resultadoConciliacion.detalles && resultadoConciliacion.detalles.length" class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+                                <div class="px-3 py-2 bg-gray-50 border-b border-gray-200 flex items-center justify-between">
+                                    <p class="text-[10px] font-bold text-gray-700 uppercase tracking-wide">Detalle de pagos procesados</p>
+                                    <span class="text-[9px] bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded-full font-bold">
+                                        {{ resultadoConciliacion.detalles.length }} pago(s)
+                                    </span>
+                                </div>
+                                <div class="overflow-x-auto">
+                                    <table class="min-w-full divide-y divide-gray-200">
+                                        <thead class="bg-white">
+                                            <tr>
+                                                <th class="px-3 py-2 text-left text-[9px] font-medium text-gray-500 uppercase">QR ID</th>
+                                                <th class="px-3 py-2 text-left text-[9px] font-medium text-gray-500 uppercase">Estado</th>
+                                                <th class="px-3 py-2 text-right text-[9px] font-medium text-gray-500 uppercase">Monto</th>
+                                                <th class="px-3 py-2 text-left text-[9px] font-medium text-gray-500 uppercase">Fecha pago</th>
+                                                <th class="px-3 py-2 text-left text-[9px] font-medium text-gray-500 uppercase">Banco emisor</th>
+                                                <th class="px-3 py-2 text-left text-[9px] font-medium text-gray-500 uppercase">Transaction</th>
+                                                <th class="px-3 py-2 text-left text-[9px] font-medium text-gray-500 uppercase">Resultado</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody class="bg-white divide-y divide-gray-200">
+                                            <tr v-for="(d, idx) in resultadoConciliacion.detalles" :key="idx" class="hover:bg-gray-50">
+                                                <td class="px-3 py-2 font-mono text-[10px] text-gray-700">{{ d.qrId }}</td>
+                                                <td class="px-3 py-2">
+                                                    <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[8px] font-bold border"
+                                                        :class="colorResultadoConciliacion(d.resultado)">
+                                                        {{ nombreResultadoConciliacion(d.resultado) }}
+                                                    </span>
+                                                </td>
+                                                <td class="px-3 py-2 text-right text-xs font-bold text-gray-800 tabular-nums">
+                                                    Bs. {{ formatearMonto(d.amount) }}
+                                                </td>
+                                                <td class="px-3 py-2 text-[10px] text-gray-600">{{ d.payDate || '—' }}</td>
+                                                <td class="px-3 py-2 text-[10px] text-gray-600">{{ d.bankName || '—' }}</td>
+                                                <td class="px-3 py-2 font-mono text-[10px] text-gray-600">{{ d.transactionId || '—' }}</td>
+                                                <td class="px-3 py-2 text-[10px] text-gray-600">{{ d.mensaje }}</td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
                             </div>
                         </div>
 
@@ -754,21 +803,17 @@ onUnmounted(() => {
                         </div>
                     </div>
 
-                    <div v-if="resultadoConciliacion && resultadoConciliacion.diferencias.length > 0" class="bg-white rounded-xl shadow-sm p-3">
+                    <div v-if="resultadoConciliacion && resultadoConciliacion.diferencias && resultadoConciliacion.diferencias.length" class="bg-white rounded-xl shadow-sm p-3">
                         <div class="flex items-center gap-2 mb-2.5">
                             <span class="w-5 h-5 rounded-full bg-amber-600 text-white text-[10px] font-bold flex items-center justify-center flex-shrink-0">3</span>
-                            <p class="text-[10px] font-bold text-gray-800">Detalle de Diferencias</p>
+                            <p class="text-[10px] font-bold text-gray-800">Pagos huérfanos (no están en tu sistema)</p>
                             <span class="text-[9px] bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded-full font-bold">
                                 {{ resultadoConciliacion.diferencias.length }}
                             </span>
                         </div>
 
                         <div class="space-y-2">
-                            <div
-                                v-for="(dif, idx) in resultadoConciliacion.diferencias"
-                                :key="idx"
-                                class="bg-amber-50 rounded-lg p-2.5 border border-amber-200"
-                            >
+                            <div v-for="(dif, idx) in resultadoConciliacion.diferencias" :key="idx" class="bg-amber-50 rounded-lg p-2.5 border border-amber-200">
                                 <div class="flex items-start gap-2.5">
                                     <div class="w-7 h-7 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center flex-shrink-0">
                                         <i class="fas fa-question text-xs"></i>
@@ -786,16 +831,14 @@ onUnmounted(() => {
                                                 <p class="text-[11px] font-medium text-gray-700">{{ dif.fecha || '—' }}</p>
                                             </div>
                                         </div>
-                                        <p class="text-[9px] text-amber-600 mt-1.5 italic">
-                                            Este pago entró al banco pero no está en tu BD.
-                                        </p>
+                                        <p class="text-[9px] text-amber-600 mt-1.5 italic">Este pago entró al banco pero no está en tu BD.</p>
                                     </div>
                                 </div>
                             </div>
                         </div>
                     </div>
 
-                    <div v-else-if="resultadoConciliacion && resultadoConciliacion.diferencias.length === 0" class="bg-white rounded-xl shadow-sm p-6 text-center">
+                    <div v-else-if="resultadoConciliacion && (!resultadoConciliacion.diferencias || resultadoConciliacion.diferencias.length === 0) && resultadoConciliacion.resumen.marcados_pagados === 0" class="bg-white rounded-xl shadow-sm p-6 text-center">
                         <div class="w-12 h-12 rounded-full bg-emerald-100 flex items-center justify-center mx-auto mb-2">
                             <i class="fas fa-check-circle text-emerald-600 text-xl"></i>
                         </div>
