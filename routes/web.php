@@ -162,6 +162,22 @@ use App\Http\Controllers\Gestion\Menu\Notificaciones\MiNotificacionPersonalizada
 // ============================================
 // RUTAS PÚBLICAS (Sin autenticación)
 // ============================================
+/*
+// 🔥 Página visual de inicio (pública, sin login)
+Route::get('/', function () {
+    // Si ya está logueado, ir al sistema
+    if (session('operador_id')) {
+        if (session('cliente_id') && session('cliente_sucursal_id')) {
+            return redirect()->route('oficial.index');
+        }
+        return redirect()->route('contexto.index');
+    }
+
+    // Si no está logueado, mostrar la página visual
+    return \Inertia\Inertia::render('Inicio/Index');
+})->name('inicio');*/
+
+// Login (solo para invitados)
 Route::middleware('guest')->group(function () {
     Route::get('/login', [LoginController::class, 'show'])->name('login.show');
     Route::post('/login', [LoginController::class, 'do'])->middleware('throttle:login')->name('login.do');
@@ -1032,7 +1048,11 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
             Route::prefix('informe-ventas')->group(function () {
                 Route::get('/', [InformeVentasController::class, 'index'])
                     ->name('gestion.reportes.informe-ventas.index');
-                
+
+                // 🔥 NUEVO: Exportar a Excel
+                Route::get('/exportar-excel', [InformeVentasController::class, 'exportarExcel'])
+                    ->name('gestion.reportes.informe-ventas.exportar-excel');
+
                 Route::get('/{id}/reimprimir', [InformeVentasController::class, 'reimprimir'])
                     ->name('gestion.reportes.informe-ventas.reimprimir');
             });
