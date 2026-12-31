@@ -342,6 +342,15 @@ class BancoGanaderoService implements BancoQRInterface
 
         $orders = $data['orders'] ?? [];
 
+        // El banco devuelve 2 registros por cada QR:
+        //   type = 1 → orden de cobro (transactionId "0", payDate null)
+        //   type = 2 → pago real     (transactionId real, payDate real)
+        // Nos quedamos solo con los pagos reales (type = 2).
+        $orders = array_values(array_filter($orders, function ($o) {
+            $type = $o['type'] ?? null;
+            return (string) $type === '2';
+        }));
+
         return array_map(function ($o) {
             // El banco devuelve los campos en minúscula (qrid, orderstate, etc.)
             // pero la spec dice camelCase. Aceptamos ambos con fallback.
