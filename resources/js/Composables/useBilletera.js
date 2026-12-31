@@ -32,35 +32,25 @@ export function useBilletera() {
      * Útil cuando el operador espera una recarga
      */
     const activarPollingTemporal = (minutos = 5) => {
-        // Si ya está activo, solo extender el tiempo
         const nuevoFinEn = Date.now() + minutos * 60 * 1000
         pollingFinEn.value = nuevoFinEn
 
         if (pollingActivo.value) {
-            // Ya está corriendo, solo extendimos
             return
         }
 
         pollingActivo.value = true
-
-        // Primera consulta inmediata
         consultarSaldo()
 
-        // Intervalo cada 10 segundos
         intervalo = setInterval(() => {
-            // ¿Ya pasó el tiempo?
             if (Date.now() > pollingFinEn.value) {
                 desactivarPolling()
                 return
             }
-
             consultarSaldo()
         }, 10000)
     }
 
-    /**
-     * Desactiva polling manualmente
-     */
     const desactivarPolling = () => {
         if (intervalo) {
             clearInterval(intervalo)
@@ -70,9 +60,6 @@ export function useBilletera() {
         pollingFinEn.value = null
     }
 
-    /**
-     * Consulta el saldo al backend
-     */
     const consultarSaldo = async () => {
         try {
             const res = await axios.get(
@@ -81,14 +68,22 @@ export function useBilletera() {
             )
             saldoPolling.value = res.data
         } catch (e) {
-            // Silencioso: no queremos llenar la consola de errores
-            // console.warn('Error consultando saldo:', e.message)
+            // Silencioso
         }
     }
 
     /**
-     * Limpia el estado (útil al logout)
+     * 🔥 Notifica a todos los componentes que usan useBilletera
+     * que el saldo cambió y deben volver a consultarlo.
+     * Se dispara después de finalizar un pedido, acreditar una recarga, etc.
      */
+    const notificarCambioSaldo = () => {
+        consultarSaldo()
+        if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('billetera:actualizar'))
+        }
+    }
+
     const limpiar = () => {
         desactivarPolling()
         saldoPolling.value = null
@@ -101,6 +96,7 @@ export function useBilletera() {
         activarPollingTemporal,
         desactivarPolling,
         consultarSaldo,
+        notificarCambioSaldo,
         limpiar,
     }
 }

@@ -138,7 +138,6 @@ const rechazarPrecio = async (votoId) => {
     }
 }
 
-// 🔥 Navega y marca leída (clic en contenido)
 const abrirPersonalizada = async (item) => {
     abierto.value = false
     if (!item.Leida) {
@@ -147,7 +146,6 @@ const abrirPersonalizada = async (item) => {
     if (item.Url) router.visit(item.Url)
 }
 
-// 🔥 Marca leída. Si navegar=false, solo desaparece y se queda en la página.
 const marcarLeidaPersonalizada = async (item, { navegar = false } = {}) => {
     if (item.Leida) {
         if (navegar && item.Url) router.visit(item.Url)
@@ -192,7 +190,9 @@ const toggleDropdown = () => {
 
 const handleClickOutside = (event) => {
     const element = document.querySelector('.notificaciones-dropdown')
-    if (element && !element.contains(event.target)) abierto.value = false
+    if (!element) return
+    if (element.contains(event.target)) return
+    abierto.value = false
 }
 
 const formatearFecha = (fecha) => {
@@ -232,7 +232,7 @@ onUnmounted(() => {
 <template>
     <div class="relative notificaciones-dropdown">
         <button
-            @click="toggleDropdown"
+            @click.stop="toggleDropdown"
             class="relative p-1.5 sm:p-2 rounded-lg transition flex-shrink-0"
             :class="{ 'animate-pulse ring-2 ring-yellow-400 ring-opacity-75': hayNotificaciones }"
             :style="hayNotificaciones ? buttonActiveStyle : buttonStyle"
@@ -339,7 +339,6 @@ onUnmounted(() => {
                                 </p>
                             </div>
 
-                            <!-- Botón Leída: NO navega, solo desaparece -->
                             <button
                                 @click.stop="marcarLeidaPersonalizada(item)"
                                 class="flex-shrink-0 mt-1 px-1.5 sm:px-2 py-1 text-[9px] font-semibold rounded-md bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition"

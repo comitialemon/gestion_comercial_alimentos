@@ -8,10 +8,12 @@ import ConfirmModal from './ConfirmModal.vue'
 import CreateModalProductos from './CreateModalProductos.vue'
 import CreateModalContenedorProductoUnico from './CreateModalContenedorProductoUnico.vue'
 import PagoQRModal from './PagoQRModal.vue'
+import { useBilletera } from '@/Composables/useBilletera'
 
 defineOptions({ layout: AppLayout })
 
 const toast = inject('toast')
+const { notificarCambioSaldo } = useBilletera()
 
 const props = defineProps({
     pedido: { type: Object, required: true },
@@ -769,6 +771,7 @@ const finalizarPedido = async () => {
                 mostrarModalQR.value = true
                 if (response.data.saldo_despues !== undefined) {
                     saldoBilleteraLocal.value = response.data.saldo_despues
+                    notificarCambioSaldo()
                 }
                 return
             }
@@ -777,6 +780,9 @@ const finalizarPedido = async () => {
                 if (response.data.saldo_despues !== undefined) {
                     saldoBilleteraLocal.value = response.data.saldo_despues
                 }
+
+                // 🔥 Avisar al navbar que el saldo cambió
+                notificarCambioSaldo()
 
                 toast?.success(
                     '¡Pedido finalizado!',
@@ -815,6 +821,9 @@ const onPagoExitoso = () => {
     qrActual.value = null
     pagoPendienteLocal.value = null
     idempotencyKey.value = null
+
+    // 🔥 Avisar al navbar que el saldo cambió (si venía de billetera o recarga)
+    notificarCambioSaldo()
 
     toast?.success('¡Pago recibido!', 'El pedido se registró correctamente.')
 

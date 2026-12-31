@@ -6,13 +6,8 @@ import { useBilletera } from '@/Composables/useBilletera'
 const page = usePage()
 const { saldoMasReciente, consultarSaldo } = useBilletera()
 
-// ============================================================
-// FUENTE DEL SALDO
-// ============================================================
 const billetera = computed(() => {
-    // Si el polling tiene datos, usarlos (son los más frescos).
     if (saldoMasReciente.value) return saldoMasReciente.value
-    // Fallback: lo que viene de Inertia.
     return page.props.billetera || null
 })
 
@@ -21,9 +16,6 @@ const estaActiva = computed(() => billetera.value?.activa === true)
 const saldoBajo = computed(() => billetera.value?.saldo_bajo === true)
 const saldoFormateado = computed(() => billetera.value?.saldo_formateado || '0,00')
 
-// ============================================================
-// ESTILOS SEGÚN ESTADO
-// ============================================================
 const clasesBoton = computed(() => {
     if (!estaActiva.value) {
         return 'bg-gray-500/40 text-gray-200 cursor-not-allowed'
@@ -40,9 +32,6 @@ const tooltip = computed(() => {
     return 'Ver mi billetera'
 })
 
-// ============================================================
-// ANIMACIÓN CUANDO EL SALDO CAMBIA
-// ============================================================
 const animacion = ref(null)
 
 watch(() => billetera.value?.saldo, (nuevo, viejo) => {
@@ -57,37 +46,16 @@ watch(() => billetera.value?.saldo, (nuevo, viejo) => {
     }, 1500)
 })
 
-// ============================================================
-// NAVEGAR A MI BILLETERA
-// ============================================================
 const irAMiBilletera = () => {
     if (!estaActiva.value) return
     router.visit('/operacion/pedidos/clientes-mayoristas/mi-billetera')
 }
 
-// ============================================================
-// 🔥 REFRESCO DEL SALDO
-// ============================================================
-// Al montar el componente, consultar el saldo al servidor.
-// Esto garantiza que si el DOM viene del bfcache (con el saldo
-// viejo pintado), se actualice con el saldo actual.
-//
-// El endpoint /api/mi-saldo consulta la BD (o cache de 1s) y
-// devuelve el saldo fresco. Se consulta:
-//   - Al montar el componente (primera carga o vuelta del bfcache)
-//   - Cuando la pestaña vuelve a estar visible
-// ============================================================
-
 const refrescarSaldo = () => {
-    // Solo consultar si el operador tiene billetera (evita requests innecesarios)
     if (tieneBilletera.value) {
         consultarSaldo()
     }
 }
-
-onMounted(() => {
-    refrescarSaldo()
-})
 
 const handleVisibilityChange = () => {
     if (!document.hidden) {
@@ -95,12 +63,19 @@ const handleVisibilityChange = () => {
     }
 }
 
+const handleBilleteraActualizar = () => {
+    refrescarSaldo()
+}
+
 onMounted(() => {
+    refrescarSaldo()
     document.addEventListener('visibilitychange', handleVisibilityChange)
+    window.addEventListener('billetera:actualizar', handleBilleteraActualizar)
 })
 
 onUnmounted(() => {
     document.removeEventListener('visibilitychange', handleVisibilityChange)
+    window.removeEventListener('billetera:actualizar', handleBilleteraActualizar)
 })
 </script>
 
