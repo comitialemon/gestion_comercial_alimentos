@@ -88,6 +88,67 @@ class PedidoClienteController extends Controller
         return $nombre;
     }
 
+    //envio para wpp
+    private function resolverCodigoNotificacionPedido($pedido): ?string
+    {
+        $clienteId  = $pedido->IdCliente;
+        $sucursalId = $pedido->IdSucursal;
+
+        $asignacion = DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('operacion_pedidos_operadores_clientes as opc')
+            ->join('todos_operador_sucursaldb as osdb', 'osdb.IdSucursalDB', '=', 'opc.IdSucursalDB')
+            ->where('opc.IdOperador', $pedido->IdOperador)
+            ->where('opc.IdCliente', $clienteId)
+            ->where('osdb.IdSucursal', $sucursalId)
+            ->first(['opc.Ciudad', 'opc.Provincia']);
+
+        if (!$asignacion) return null;
+
+        if ((int) $asignacion->Ciudad === 1) return 'PEDIDO_CIUDAD';
+        if ((int) $asignacion->Provincia === 1) return 'PEDIDO_PROVINCIA';
+
+        return null;
+    }
+
+    private function dispararNotificacionPedido($pedido): void
+    {
+        try {
+            $codigo = $this->resolverCodigoNotificacionPedido($pedido);
+
+            if (!$codigo) return;
+
+            $nombreOperador = $this->getNombreOperador();
+            $sucursal = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('todos_cliente_sucursal')
+                ->where('IdClienteSucursal', $pedido->IdSucursal)
+                ->first(['Nombre']);
+
+            $sucursalNombre = $sucursal->Nombre ?? '';
+
+            app(\App\Services\Gestion\Menu\Notificaciones\NotificacionPersonalizadaService::class)->crearPorEvento(
+                codigoEvento: $codigo,
+                clienteId: (int) $pedido->IdCliente,
+                sucursalId: (int) $pedido->IdSucursal,
+                payload: [
+                    'Titulo' => "Pedido #{$pedido->NumeroPedido}",
+                    'Mensaje' => "Pedido de {$nombreOperador}",
+                    'Url' => "/operacion/pedidos/clientes-mayoristas/distribucion/reparto?pedido={$pedido->IdPedidoCliente}",
+                    'EntidadTipo' => 'PedidoCliente',
+                    'EntidadId' => $pedido->IdPedidoCliente,
+                    'pedido' => $pedido->NumeroPedido,
+                    'operador' => $nombreOperador,
+                    'sucursal' => $sucursalNombre,
+                    'url' => url("/operacion/pedidos/clientes-mayoristas/distribucion/reparto?pedido={$pedido->IdPedidoCliente}"),
+                ]
+            );
+        } catch (\Exception $e) {
+            Log::error('Error disparando notificación personalizada: ' . $e->getMessage(), [
+                'IdPedidoCliente' => $pedido->IdPedidoCliente ?? null,
+            ]);
+        }
+    }
+
+
     private function getGrupoDelOperador()
     {
         $idIdentificador = $this->getIdIdentificadorOperador();
@@ -2127,7 +2188,7 @@ class PedidoClienteController extends Controller
 
                         $conexion->commit();
                         $this->invalidarCacheBilletera($operadorId);
-
+                        $this->dispararNotificacionPedido($pedido);
                         return response()->json($responseData);
                     }
 
@@ -2200,7 +2261,7 @@ class PedidoClienteController extends Controller
 
                     $conexion->commit();
                     $this->invalidarCacheBilletera($operadorId);
-
+                    $this->dispararNotificacionPedido($pedido);
                     return response()->json($responseData);
                 }
 
@@ -2338,7 +2399,7 @@ class PedidoClienteController extends Controller
                 ]);
 
                 $conexion->commit();
-
+                
                 return response()->json($responseData);
 
             } catch (\Exception $e) {
@@ -4156,9 +4217,24 @@ class PedidoClienteController extends Controller
      */
     private function contarPedidosPendientesDelOperador(): int
     {
-        return PedidoCliente::porContexto()
-            ->where('IdSucursal', session('cliente_sucursal_id'))
-            ->where('IdOperador', session('operador_id'))
+        $clienteId  = session('cliente_id');
+        $sucursalId = session('cliente_sucursal_id');
+        $operadorId = session('operador_id');
+
+        \Log::info('contarPendientes', [
+            'cliente_id' => $clienteId,
+            'sucursal_id' => $sucursalId,
+            'operador_id' => $operadorId,
+            'count' => PedidoCliente::where('IdCliente', $clienteId)
+                ->where('IdSucursal', $sucursalId)
+                ->where('IdOperador', $operadorId)
+                ->whereRaw('TRIM(EstadoPedido) = ?', ['Pendiente'])
+                ->count(),
+        ]);
+
+        return PedidoCliente::where('IdCliente', $clienteId)
+            ->where('IdSucursal', $sucursalId)
+            ->where('IdOperador', $operadorId)
             ->whereRaw('TRIM(EstadoPedido) = ?', ['Pendiente'])
             ->count();
     }

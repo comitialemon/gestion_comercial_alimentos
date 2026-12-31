@@ -491,7 +491,7 @@ onUnmounted(() => {
                             </div>
 
                             <div class="flex items-center gap-1.5 flex-shrink-0 flex-wrap">
-                                <button v-if="pedido.EstadoPedido === 'En Transportadora'" @click="marcarRecibido(pedido)" class="px-2.5 py-1 text-[10px] bg-emerald-500 hover:bg-emerald-600 text-white rounded-md transition flex items-center gap-1 shadow-sm font-medium">
+                                <button v-if="(pedido.EstadoPedido || '').trim() === 'En Transportadora' || (pedido.EstadoPedido || '').trim() === 'En Distribución'" @click="marcarRecibido(pedido)" class="px-2.5 py-1 text-[10px] bg-emerald-500 hover:bg-emerald-600 text-white rounded-md transition flex items-center gap-1 shadow-sm font-medium">
                                     <i class="fas fa-check-double text-[9px]"></i> Recibido
                                 </button>
 

@@ -21,9 +21,7 @@ class BancoGanaderoWebhookController extends Controller
     {
         $this->numeroPedidoService = $numeroPedidoService;
     }
-    // ============================================================
-    // LOGIN - Autenticación desde el banco
-    // ============================================================
+
     public function login(Request $request)
     {
         Log::info('🔐 Webhook Login - BANCO GANADERO', [
@@ -89,9 +87,6 @@ class BancoGanaderoWebhookController extends Controller
         ]);
     }
 
-    // ============================================================
-    // PAYMENTS - Notificación de pago desde el banco
-    // ============================================================
     public function payments(Request $request)
     {
         Log::info('💰 Webhook Payments - BANCO GANADERO', [
@@ -99,7 +94,6 @@ class BancoGanaderoWebhookController extends Controller
             'body' => $request->all(),
         ]);
 
-        // 1. VALIDAR TOKEN (igual que antes)
         $authHeader = $request->header('Authorization');
         $tokenRecibido = str_replace('Bearer ', '', $authHeader ?? '');
 
@@ -122,7 +116,6 @@ class BancoGanaderoWebhookController extends Controller
             return response()->json(['result' => 'COD001', 'message' => 'Token inválido'], 401);
         }
 
-        // 2. VALIDAR DATOS
         $request->validate([
             'qrId' => 'required|string',
             'transactionId' => 'required',
@@ -132,7 +125,6 @@ class BancoGanaderoWebhookController extends Controller
         $qrId = $request->input('qrId');
         $transactionId = $request->input('transactionId');
 
-        // 3. BUSCAR PAGO: pedidos → ventas → recargas QR
         $pago = PedidoClientePago::where('QrId', $qrId)->first()
             ?? BancoPagoQR::where('QrId', $qrId)->first()
             ?? BilleteraRecargaQR::where('QrId', $qrId)->first();
@@ -142,7 +134,6 @@ class BancoGanaderoWebhookController extends Controller
             return response()->json(['result' => 'COD000', 'message' => 'QR no encontrado']);
         }
 
-        // 4. PROCESAR PAGO (IDEMPOTENTE)
         DB::beginTransaction();
 
         try {
@@ -152,7 +143,6 @@ class BancoGanaderoWebhookController extends Controller
                 return response()->json(['result' => 'COD000', 'message' => 'Pago ya registrado']);
             }
 
-            // 🔥 NUEVO: si es recarga de billetera, delegar al modelo (idempotente + lock)
             if ($pago instanceof BilleteraRecargaQR) {
                 $datosPago = array_merge(
                     $request->all(),
@@ -171,6 +161,7 @@ class BancoGanaderoWebhookController extends Controller
                         'IdRecarga' => $pago->IdRecargasQRBilleteras,
                         'Monto' => $pago->MontoPagado,
                     ]);
+                    $this->dispararNotificacionRecargaQR($pago->fresh());
                 } else {
                     Log::info('ℹ️ Webhook Payments - Recarga ya estaba pagada', ['qrId' => $qrId]);
                 }
@@ -178,9 +169,6 @@ class BancoGanaderoWebhookController extends Controller
                 return response()->json(['result' => 'COD000', 'message' => 'Pago registrado correctamente']);
             }
 
-            // ============================================================
-            // Flujo existente: pedidos y ventas (sin cambios)
-            // ============================================================
             $pago->update([
                 'Estado' => 'PAGADO',
                 'StatusQrCodeBanco' => 2,
@@ -192,6 +180,8 @@ class BancoGanaderoWebhookController extends Controller
                 ),
                 'FechaUltimaActualizacion' => now(),
             ]);
+
+            $pedidoNotificar = null;
 
             if ($pago instanceof PedidoClientePago) {
                 $pedido = PedidoCliente::find($pago->IdPedidoCliente);
@@ -210,6 +200,8 @@ class BancoGanaderoWebhookController extends Controller
                         'FechaActualiza' => now(),
                     ]);
 
+                    $pedidoNotificar = $pedido->fresh();
+
                     Log::info('✅ Pedido actualizado desde webhook', [
                         'IdPedidoCliente' => $pedido->IdPedidoCliente,
                         'NumeroPedido' => $numeroFormateado,
@@ -218,6 +210,10 @@ class BancoGanaderoWebhookController extends Controller
             }
 
             DB::commit();
+
+            if ($pedidoNotificar) {
+                $this->dispararNotificacionPedido($pedidoNotificar);
+            }
 
             Log::info('✅ Webhook Payments - Pago procesado', [
                 'qrId' => $qrId,
@@ -235,6 +231,112 @@ class BancoGanaderoWebhookController extends Controller
                 'trace' => $e->getTraceAsString(),
             ]);
             return response()->json(['result' => 'COD003', 'message' => 'Error al procesar'], 500);
+        }
+    }
+
+    private function resolverCodigoNotificacionPedido($pedido): ?string
+    {
+        $clienteId  = $pedido->IdCliente;
+        $sucursalId = $pedido->IdSucursal;
+
+        $asignacion = DB::connection('mysql_gestion_comercial_alimentos')
+            ->table('operacion_pedidos_operadores_clientes as opc')
+            ->join('todos_operador_sucursaldb as osdb', 'osdb.IdSucursalDB', '=', 'opc.IdSucursalDB')
+            ->where('opc.IdOperador', $pedido->IdOperador)
+            ->where('opc.IdCliente', $clienteId)
+            ->where('osdb.IdSucursal', $sucursalId)
+            ->first(['opc.Ciudad', 'opc.Provincia']);
+
+        if (!$asignacion) return null;
+
+        if ((int) $asignacion->Ciudad === 1) return 'PEDIDO_CIUDAD';
+        if ((int) $asignacion->Provincia === 1) return 'PEDIDO_PROVINCIA';
+
+        return null;
+    }
+
+    private function dispararNotificacionPedido($pedido): void
+    {
+        try {
+            $codigo = $this->resolverCodigoNotificacionPedido($pedido);
+
+            if (!$codigo) return;
+
+            $operador = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('todos_operador')
+                ->join('todos_identificador', 'todos_operador.IdIdentificador', '=', 'todos_identificador.IdIdentificador')
+                ->where('todos_operador.IdOperador', $pedido->IdOperador)
+                ->first(['todos_identificador.Nombre']);
+
+            $nombreOperador = $operador->Nombre ?? 'Sin nombre';
+
+            $sucursal = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('todos_cliente_sucursal')
+                ->where('IdClienteSucursal', $pedido->IdSucursal)
+                ->first(['Nombre']);
+
+            $sucursalNombre = $sucursal->Nombre ?? '';
+
+            app(\App\Services\Gestion\Menu\Notificaciones\NotificacionPersonalizadaService::class)->crearPorEvento(
+                codigoEvento: $codigo, // 'PEDIDO_CIUDAD' o 'PEDIDO_PROVINCIA'
+                clienteId: (int) $pedido->IdCliente,
+                sucursalId: (int) $pedido->IdSucursal,
+                payload: [
+                    'Titulo' => "Pedido #{$pedido->NumeroPedido}",
+                    'Mensaje' => "Pedido de {$nombreOperador}",
+                    'Url' => "/operacion/pedidos/clientes-mayoristas/distribucion/reparto?pedido={$pedido->IdPedidoCliente}",
+                    'EntidadTipo' => 'PedidoCliente',
+                    'EntidadId' => $pedido->IdPedidoCliente,
+                    'pedido' => $pedido->NumeroPedido,
+                    'operador' => $nombreOperador,
+                    'sucursal' => $sucursalNombre,
+                    'url' => url("/operacion/pedidos/clientes-mayoristas/distribucion/reparto?pedido={$pedido->IdPedidoCliente}"),
+                ]
+            );
+        } catch (\Exception $e) {
+            Log::error('Error disparando notificación personalizada (webhook): ' . $e->getMessage(), [
+                'IdPedidoCliente' => $pedido->IdPedidoCliente ?? null,
+            ]);
+        }
+    }
+    private function dispararNotificacionRecargaQR($recarga): void
+    {
+        try {
+            $operador = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('todos_operador')
+                ->join('todos_identificador', 'todos_operador.IdIdentificador', '=', 'todos_identificador.IdIdentificador')
+                ->where('todos_operador.IdOperador', $recarga->IdOperador)
+                ->first(['todos_identificador.Nombre']);
+
+            $nombreOperador = $operador->Nombre ?? 'Sin nombre';
+
+            $sucursal = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('todos_cliente_sucursal')
+                ->where('IdClienteSucursal', $recarga->IdSucursal)
+                ->first(['Nombre']);
+
+            $sucursalNombre = $sucursal->Nombre ?? '';
+
+            app(\App\Services\Gestion\Menu\Notificaciones\NotificacionPersonalizadaService::class)->crearPorEvento(
+                codigoEvento: 'QR_RECARGA',
+                clienteId: (int) $recarga->IdCliente,
+                sucursalId: (int) $recarga->IdSucursal,
+                payload: [
+                    'Titulo' => "Recarga QR #{$recarga->IdRecargasQRBilleteras}",
+                    'Mensaje' => "Recarga de Bs. " . number_format($recarga->Monto, 2) . " por {$nombreOperador}",
+                    'Url' => "/gestion/billetera/recargas-qr",
+                    'EntidadTipo' => 'BilleteraRecargaQR',
+                    'EntidadId' => $recarga->IdRecargasQRBilleteras,
+                    'operador' => $nombreOperador,
+                    'montoRecarga' => number_format($recarga->Monto, 2),
+                    'sucursal' => $sucursalNombre,
+                    'url' => url("/gestion/billetera/recargas-qr"),
+                ]
+            );
+        } catch (\Exception $e) {
+            Log::error('Error disparando notificación de recarga QR: ' . $e->getMessage(), [
+                'IdRecarga' => $recarga->IdRecargasQRBilleteras ?? null,
+            ]);
         }
     }
 }

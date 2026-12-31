@@ -155,7 +155,10 @@ use App\Http\Controllers\Gestion\Impuestos\VentaExternaImportacionController;
 use App\Http\Controllers\Gestion\Impuestos\InformeProductosSeleccionadosController;
 use App\Http\Controllers\Gestion\Impuestos\InformeVentasExternasPorSucursalController;
 use App\Http\Controllers\Gestion\Impuestos\MisImportacionesExternasController;
-
+use App\Http\Controllers\Gestion\Menu\Notificaciones\NotificacionPersonalizadaController;
+use App\Http\Controllers\Gestion\Menu\Notificaciones\NotificacionPersonalizadaTipoController;
+use App\Http\Controllers\Gestion\Menu\Notificaciones\NotificacionPersonalizadaAsignacionController;
+use App\Http\Controllers\Gestion\Menu\Notificaciones\MiNotificacionPersonalizadaController;
 // ============================================
 // RUTAS PÚBLICAS (Sin autenticación)
 // ============================================
@@ -235,6 +238,59 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
                 Route::get('/arbol/{operadorId}', [ReporteMenuController::class, 'getArbol'])->name('gestion.menu.reporte.arbol');
             });
             Route::get('/notificaciones/{operadorId}', [AsignarMenuController::class, 'getNotificaciones'])->name('gestion.menu.asignar.notificaciones');
+        
+            // ============================================================
+            // NOTIFICACIONES PERSONALIZADAS
+            // ============================================================
+            Route::prefix('notificaciones-personalizadas')->group(function () {
+                // Vista principal (catálogo + asignaciones)
+                Route::get('/', [NotificacionPersonalizadaController::class, 'index'])
+                    ->name('gestion.menu.notificaciones-personalizadas');
+
+                // ---- Tipos (catálogo) ----
+                Route::prefix('tipos')->group(function () {
+                    Route::get('/', [NotificacionPersonalizadaTipoController::class, 'list'])
+                        ->name('gestion.menu.notificaciones-personalizadas.tipos.list');
+                    Route::post('/', [NotificacionPersonalizadaTipoController::class, 'store'])
+                        ->name('gestion.menu.notificaciones-personalizadas.tipos.store');
+                    Route::put('/{id}', [NotificacionPersonalizadaTipoController::class, 'update'])
+                        ->name('gestion.menu.notificaciones-personalizadas.tipos.update');
+                    Route::delete('/{id}', [NotificacionPersonalizadaTipoController::class, 'destroy'])
+                        ->name('gestion.menu.notificaciones-personalizadas.tipos.destroy');
+                    Route::post('/{id}/toggle', [NotificacionPersonalizadaTipoController::class, 'toggle'])
+                        ->name('gestion.menu.notificaciones-personalizadas.tipos.toggle');
+                });
+
+                // ---- Asignaciones (tipo -> operadores) ----
+                Route::prefix('asignaciones')->group(function () {
+                    Route::get('/{tipoId}', [NotificacionPersonalizadaAsignacionController::class, 'getByTipo'])
+                        ->name('gestion.menu.notificaciones-personalizadas.asignaciones.get');
+                    Route::post('/', [NotificacionPersonalizadaAsignacionController::class, 'store'])
+                        ->name('gestion.menu.notificaciones-personalizadas.asignaciones.store');
+                    Route::delete('/{id}', [NotificacionPersonalizadaAsignacionController::class, 'destroy'])
+                        ->name('gestion.menu.notificaciones-personalizadas.asignaciones.destroy');
+                    Route::post('/{id}/toggle', [NotificacionPersonalizadaAsignacionController::class, 'toggle'])
+                        ->name('gestion.menu.notificaciones-personalizadas.asignaciones.toggle');
+                });
+
+                // ---- Operadores disponibles (para el selector) ----
+                Route::get('/operadores', [NotificacionPersonalizadaController::class, 'operadores'])
+                    ->name('gestion.menu.notificaciones-personalizadas.operadores');
+            });
+
+            // ============================================================
+            // CAMPANITA (consumo del operador logueado)
+            // ============================================================
+            Route::prefix('mis-notificaciones')->group(function () {
+                Route::get('/', [MiNotificacionPersonalizadaController::class, 'index'])
+                    ->name('gestion.menu.mis-notificaciones.index');
+                Route::get('/no-leidas', [MiNotificacionPersonalizadaController::class, 'noLeidas'])
+                    ->name('gestion.menu.mis-notificaciones.no-leidas');
+                Route::post('/{id}/leer', [MiNotificacionPersonalizadaController::class, 'marcarLeida'])
+                    ->name('gestion.menu.mis-notificaciones.leer');
+                Route::post('/leer-todas', [MiNotificacionPersonalizadaController::class, 'marcarTodasLeidas'])
+                    ->name('gestion.menu.mis-notificaciones.leer-todas');
+            });
         });
 
         // ---------- 3.4 SUCURSALES ----------

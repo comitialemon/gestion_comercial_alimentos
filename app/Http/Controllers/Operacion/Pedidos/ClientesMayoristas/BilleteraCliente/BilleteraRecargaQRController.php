@@ -9,13 +9,11 @@ use App\Models\Gestion\Banco\BancoCredencial;
 use App\Services\Gestion\Banco\BancoFactory;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class BilleteraRecargaQRController extends Controller
 {
-    // ============================================================
-    // GENERAR QR DE RECARGA (solo para la billetera del operador logueado)
-    // ============================================================
     public function generarQR(Request $request)
     {
         $request->validate([
@@ -31,7 +29,6 @@ class BilleteraRecargaQRController extends Controller
             return response()->json(['success' => false, 'message' => 'Sesión inválida.'], 401);
         }
 
-        // 🔒 La billetera debe ser del operador logueado
         $billetera = BilleteraOperador::where('IdOperador', $operadorId)
             ->where('IdCliente', $clienteId)
             ->where('IdSucursal', $sucursalId)
@@ -45,7 +42,6 @@ class BilleteraRecargaQRController extends Controller
             return response()->json(['success' => false, 'message' => 'Tu billetera está inactiva.'], 422);
         }
 
-        // Anular QR pendiente anterior si existe (solo de este operador)
         $pendiente = BilleteraRecargaQR::porBilletera($billetera->IdBilletera)
             ->pendientes()
             ->latest('IdRecargasQRBilleteras')
@@ -68,7 +64,6 @@ class BilleteraRecargaQRController extends Controller
             ]);
         }
 
-        // Credencial activa
         $queryCred = BancoCredencial::porCliente($clienteId)->where('ActivoInactivo', 1);
         if ($request->filled('CodigoBanco')) {
             $queryCred->porBanco($request->CodigoBanco);
@@ -146,9 +141,6 @@ class BilleteraRecargaQRController extends Controller
         }
     }
 
-    // ============================================================
-    // VERIFICAR ESTADO (consulta al banco como fallback del webhook)
-    // ============================================================
     public function verificarEstado($id)
     {
         $operadorId = session('operador_id');
@@ -182,7 +174,6 @@ class BilleteraRecargaQRController extends Controller
             return response()->json(['success' => true, 'estado' => 'EXPIRADO', 'message' => 'QR expirado.']);
         }
 
-        // Throttle 3s para no saturar al banco
         $cacheKey = "recarga_qr_consulta_{$recarga->IdRecargasQRBilleteras}";
         if (Cache::has($cacheKey)) {
             return response()->json([
@@ -212,6 +203,7 @@ class BilleteraRecargaQRController extends Controller
                 if ($acreditado) {
                     Cache::forget("billetera_operador_{$recarga->IdOperador}_{$recarga->IdCliente}_{$recarga->IdSucursal}");
                     Log::info('✅ Recarga QR acreditada por consulta', ['IdRecarga' => $recarga->IdRecargasQRBilleteras]);
+                    $this->dispararNotificacionRecargaQR($recarga->fresh());
                 }
 
                 return response()->json([
@@ -251,9 +243,6 @@ class BilleteraRecargaQRController extends Controller
         }
     }
 
-    // ============================================================
-    // CANCELAR QR DE RECARGA
-    // ============================================================
     public function cancelar($id)
     {
         $operadorId = session('operador_id');
@@ -288,9 +277,6 @@ class BilleteraRecargaQRController extends Controller
         return response()->json(['success' => true, 'message' => 'QR cancelado.']);
     }
 
-    // ============================================================
-    // HISTORIAL DE RECARGAS QR DEL OPERADOR
-    // ============================================================
     public function historial(Request $request)
     {
         $operadorId = session('operador_id');
@@ -310,5 +296,46 @@ class BilleteraRecargaQRController extends Controller
             ->withQueryString();
 
         return response()->json($recargas);
+    }
+
+    private function dispararNotificacionRecargaQR($recarga): void
+    {
+        try {
+            $operador = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('todos_operador')
+                ->join('todos_identificador', 'todos_operador.IdIdentificador', '=', 'todos_identificador.IdIdentificador')
+                ->where('todos_operador.IdOperador', $recarga->IdOperador)
+                ->first(['todos_identificador.Nombre']);
+
+            $nombreOperador = $operador->Nombre ?? 'Sin nombre';
+
+            $sucursal = DB::connection('mysql_gestion_comercial_alimentos')
+                ->table('todos_cliente_sucursal')
+                ->where('IdClienteSucursal', $recarga->IdSucursal)
+                ->first(['Nombre']);
+
+            $sucursalNombre = $sucursal->Nombre ?? '';
+
+            app(\App\Services\Gestion\Menu\Notificaciones\NotificacionPersonalizadaService::class)->crearPorEvento(
+                codigoEvento: 'QR_RECARGA',
+                clienteId: (int) $recarga->IdCliente,
+                sucursalId: (int) $recarga->IdSucursal,
+                payload: [
+                    'Titulo' => "Recarga QR #{$recarga->IdRecargasQRBilleteras}",
+                    'Mensaje' => "Recarga de Bs. " . number_format($recarga->Monto, 2) . " por {$nombreOperador}",
+                    'Url' => "/gestion/billetera/recargas-qr",
+                    'EntidadTipo' => 'BilleteraRecargaQR',
+                    'EntidadId' => $recarga->IdRecargasQRBilleteras,
+                    'operador' => $nombreOperador,
+                    'montoRecarga' => number_format($recarga->Monto, 2),
+                    'sucursal' => $sucursalNombre,
+                    'url' => url("/gestion/billetera/recargas-qr"),
+                ]
+            );
+        } catch (\Exception $e) {
+            Log::error('Error disparando notificación de recarga QR: ' . $e->getMessage(), [
+                'IdRecarga' => $recarga->IdRecargasQRBilleteras ?? null,
+            ]);
+        }
     }
 }

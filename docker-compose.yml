@@ -68,7 +68,7 @@
       DB_DATABASE: gestion_comercialalimentos
       DB_USERNAME: cacho
       DB_PASSWORD: alemon1
-    command: bash -lc "php artisan queue:work --tries=3 --backoff=5"
+    command: bash -lc "php artisan queue:work --queue=whatsapp,default --tries=3 --backoff=30,120,300 --sleep=1"
     networks:
       - siatnet
     restart: unless-stopped

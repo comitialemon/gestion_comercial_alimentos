@@ -26,15 +26,15 @@ class DistribucionController extends Controller
         $sucursalId = session('cliente_sucursal_id');
 
         $pendientes = $this->pedidosConOperadorYZona('Pendiente', $clienteId, $sucursalId)
-            ->filter(fn ($p) => $p->Ciudad === true)->values();
+            ->filter(fn ($p) => $p->Ciudad === true || $p->SinZona === true)->values();
 
         $enTransito = $this->pedidosConOperadorYZonaMultiple(
             ['En Distribución', 'En Transportadora'],
             $clienteId, $sucursalId
-        )->filter(fn ($p) => $p->Ciudad === true)->values();
+        )->filter(fn ($p) => $p->Ciudad === true || $p->SinZona === true)->values();
 
         $finalizados = $this->pedidosConOperadorYZona('Recibido', $clienteId, $sucursalId)
-            ->filter(fn ($p) => $p->Ciudad === true)->values();
+            ->filter(fn ($p) => $p->Ciudad === true || $p->SinZona === true)->values();
 
         return Inertia::render('Operacion/ClientesMayoristas/Distribucion/RepartoCiudad', [
             'pedidosPendientes'  => $pendientes,
@@ -210,6 +210,16 @@ class DistribucionController extends Controller
 
         $pedido->Ciudad    = $asignacion ? (bool) $asignacion->Ciudad : false;
         $pedido->Provincia = $asignacion ? (bool) $asignacion->Provincia : false;
+        $pedido->SinZona   = !$asignacion || (!$pedido->Ciudad && !$pedido->Provincia);
+
+        if ($pedido->SinZona) {
+            Log::warning('Pedido sin asignación de zona', [
+                'IdPedidoCliente' => $pedido->IdPedidoCliente,
+                'IdOperador'      => $pedido->IdOperador,
+                'IdCliente'       => $clienteId,
+                'IdSucursal'      => $pedido->IdSucursal,
+            ]);
+        }
 
         return $pedido;
     }

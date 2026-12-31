@@ -6,6 +6,8 @@ import axios from 'axios'
 const page = usePage()
 const toast = inject('toast')
 
+const API_MIS_NOTIFICACIONES = '/gestion/menu/mis-notificaciones'
+
 const theme = computed(() => page.props?.theme || {
     primary: '#1f2937', primary_rgb: '31, 41, 55', secondary: '#4b5563', hasCustomTheme: false, text_light: '#ffffff'
 })
@@ -13,6 +15,8 @@ const theme = computed(() => page.props?.theme || {
 const notificaciones = ref({ total: 0, modulos: [] })
 const productosPendientes = ref([])
 const preciosPendientes = ref([])
+const personalizadas = ref({ total: 0, items: [] })
+
 const cargando = ref(false)
 const abierto = ref(false)
 const isMobile = ref(window.innerWidth < 768)
@@ -24,15 +28,28 @@ const handleResize = () => { isMobile.value = window.innerWidth < 768 }
 const tieneNotificacionesSistema = computed(() => notificaciones.value.total > 0 || notificaciones.value.modulos.length > 0)
 const tieneNotificacionesProductos = computed(() => productosPendientes.value.length > 0)
 const tieneNotificacionesPrecios = computed(() => preciosPendientes.value.length > 0)
+const tieneNotificacionesPersonalizadas = computed(() => (personalizadas.value?.items?.length || 0) > 0)
 
 const inicializarTab = () => {
-    if (tieneNotificacionesSistema.value) tabActiva.value = 'sistema'
+    if (tieneNotificacionesPersonalizadas.value) tabActiva.value = 'personalizadas'
+    else if (tieneNotificacionesSistema.value) tabActiva.value = 'sistema'
     else if (tieneNotificacionesProductos.value) tabActiva.value = 'productos'
     else if (tieneNotificacionesPrecios.value) tabActiva.value = 'precios'
 }
 
-const hayNotificaciones = computed(() => notificaciones.value.total > 0 || productosPendientes.value.length > 0 || preciosPendientes.value.length > 0)
-const totalGlobal = computed(() => notificaciones.value.total + productosPendientes.value.length + preciosPendientes.value.length)
+const hayNotificaciones = computed(() =>
+    notificaciones.value.total > 0 ||
+    productosPendientes.value.length > 0 ||
+    preciosPendientes.value.length > 0 ||
+    (personalizadas.value?.total || 0) > 0
+)
+
+const totalGlobal = computed(() =>
+    notificaciones.value.total +
+    productosPendientes.value.length +
+    preciosPendientes.value.length +
+    (personalizadas.value?.total || 0)
+)
 
 const buttonStyle = computed(() => ({ backgroundColor: 'rgba(255,255,255,0.1)', color: 'var(--color-text-light)' }))
 const buttonActiveStyle = computed(() => ({ backgroundColor: 'rgba(255,255,255,0.25)', color: 'var(--color-text-light)' }))
@@ -45,15 +62,18 @@ const spinnerStyle = computed(() => ({ color: `var(--color-primary)` }))
 const cargarNotificaciones = async () => {
     cargando.value = true
     try {
-        const [resSistema, resProductos, resPrecios] = await Promise.allSettled([
+        const [resSistema, resProductos, resPrecios, resPersonalizadas] = await Promise.allSettled([
             axios.get('/api/mis-notificaciones'),
             axios.get('/api/notificaciones/pendientes'),
-            axios.get('/api/precios/pendientes-aprobador')
+            axios.get('/api/precios/pendientes-aprobador'),
+            axios.get(API_MIS_NOTIFICACIONES),
         ])
 
         notificaciones.value = (resSistema.status === 'fulfilled' && resSistema.value.data) ? resSistema.value.data : { total: 0, modulos: [] }
         productosPendientes.value = (resProductos.status === 'fulfilled' && resProductos.value.data) ? resProductos.value.data : []
         preciosPendientes.value = (resPrecios.status === 'fulfilled' && resPrecios.value.data) ? resPrecios.value.data : []
+        personalizadas.value = (resPersonalizadas.status === 'fulfilled' && resPersonalizadas.value.data) ? resPersonalizadas.value.data : { total: 0, items: [] }
+
         inicializarTab()
     } catch (error) {
         console.error('Error cargando notificaciones:', error)
@@ -62,7 +82,6 @@ const cargarNotificaciones = async () => {
     }
 }
 
-// ============ ACCIONES PRODUCTOS ============
 const aprobarProducto = async (votoId) => {
     try {
         await axios.post(`/gestion/inventario/productos-aprobacion/votar/${votoId}`, { estado: 'aprobado' })
@@ -80,7 +99,6 @@ const rechazarProducto = async (votoId) => {
     } catch (error) { toast?.error('❌ Error', 'Error al rechazar el producto') }
 }
 
-// ============ ACCIONES PRECIOS ============
 const aprobarPrecio = async (votoId) => {
     if (procesando.value) return
     procesando.value = true
@@ -120,7 +138,48 @@ const rechazarPrecio = async (votoId) => {
     }
 }
 
-// ============ GENERALES ============
+// 🔥 Navega y marca leída (clic en contenido)
+const abrirPersonalizada = async (item) => {
+    abierto.value = false
+    if (!item.Leida) {
+        await marcarLeidaPersonalizada(item, { navegar: false })
+    }
+    if (item.Url) router.visit(item.Url)
+}
+
+// 🔥 Marca leída. Si navegar=false, solo desaparece y se queda en la página.
+const marcarLeidaPersonalizada = async (item, { navegar = false } = {}) => {
+    if (item.Leida) {
+        if (navegar && item.Url) router.visit(item.Url)
+        return
+    }
+
+    const idx = personalizadas.value.items.findIndex(
+        i => i.IdNotificacionPersonalizada === item.IdNotificacionPersonalizada
+    )
+    if (idx >= 0) personalizadas.value.items.splice(idx, 1)
+    personalizadas.value.total = Math.max(0, (personalizadas.value.total || 1) - 1)
+
+    try {
+        await axios.post(`${API_MIS_NOTIFICACIONES}/${item.IdNotificacionPersonalizada}/leer`)
+        if (navegar && item.Url) router.visit(item.Url)
+    } catch (e) {
+        toast?.error('Error', 'No se pudo marcar como leída')
+        await cargarNotificaciones()
+    }
+}
+
+const marcarTodasPersonalizadas = async () => {
+    try {
+        await axios.post(`${API_MIS_NOTIFICACIONES}/leer-todas`)
+        personalizadas.value.items = []
+        personalizadas.value.total = 0
+        toast?.success('Listo', 'Notificaciones marcadas como leídas')
+    } catch (e) {
+        toast?.error('Error', 'No se pudieron marcar como leídas')
+    }
+}
+
 const irANotificacion = (url) => {
     abierto.value = false
     router.visit(url)
@@ -189,7 +248,6 @@ onUnmounted(() => {
             </span>
         </button>
 
-        <!-- 🔥 DROPDOWN: clases limpias según móvil/desktop -->
         <div
             v-if="abierto"
             :class="isMobile
@@ -197,7 +255,6 @@ onUnmounted(() => {
                 : 'absolute right-0 mt-2 w-[440px] max-h-[520px]'"
             class="bg-white rounded-lg shadow-xl z-[60] overflow-hidden border border-gray-200 flex flex-col"
         >
-            <!-- HEADER -->
             <div class="border-b flex-shrink-0" :style="headerStyle">
                 <div class="flex items-center justify-between px-3 pt-2.5 pb-1">
                     <h3 class="text-xs sm:text-sm font-semibold" :style="headerTextStyle">
@@ -207,6 +264,15 @@ onUnmounted(() => {
                 </div>
 
                 <div class="flex gap-1 px-2 mt-1 overflow-x-auto">
+                    <button
+                        @click="tabActiva = 'personalizadas'"
+                        class="px-3 py-1.5 text-xs font-medium rounded-t-lg transition-colors whitespace-nowrap"
+                        :class="tabActiva === 'personalizadas' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-600 hover:bg-white/50'"
+                    >
+                        <i class="fas fa-user-check mr-1 text-[10px]"></i>
+                        Mis Pedidos
+                        <span v-if="personalizadas.total > 0" class="ml-1 text-[9px] bg-blue-500 text-white px-1.5 py-0.5 rounded-full">{{ personalizadas.total }}</span>
+                    </button>
                     <button
                         @click="tabActiva = 'sistema'"
                         class="px-3 py-1.5 text-xs font-medium rounded-t-lg transition-colors whitespace-nowrap"
@@ -234,13 +300,58 @@ onUnmounted(() => {
                 </div>
             </div>
 
-            <!-- BODY scrolleable -->
             <div class="flex-1 overflow-y-auto bg-white">
                 <div v-if="cargando" class="flex justify-center py-6">
                     <i class="fas fa-spinner fa-spin text-base" :style="spinnerStyle"></i>
                 </div>
 
-                <!-- TAB: SISTEMA -->
+                <div v-else-if="tabActiva === 'personalizadas'">
+                    <div v-if="!tieneNotificacionesPersonalizadas" class="text-center py-8 text-gray-400">
+                        <i class="fas fa-check-circle text-2xl mb-1 block text-emerald-400"></i>
+                        <p class="text-xs">No tienes notificaciones personalizadas pendientes.</p>
+                    </div>
+                    <div v-else>
+                        <div
+                            v-for="item in personalizadas.items"
+                            :key="item.IdNotificacionPersonalizada"
+                            class="flex items-start gap-2.5 px-3 py-2.5 border-b border-gray-100 hover:bg-blue-50/40 bg-blue-50/20 transition"
+                        >
+                            <div
+                                @click="abrirPersonalizada(item)"
+                                class="w-7 h-7 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5 cursor-pointer"
+                                :class="item.Tipo?.Color || 'text-blue-600 bg-blue-100'"
+                            >
+                                <i :class="['fas', item.Tipo?.Icono || 'fa-bell', 'text-[10px]']"></i>
+                            </div>
+
+                            <div class="flex-1 min-w-0 cursor-pointer" @click="abrirPersonalizada(item)">
+                                <div class="flex items-center gap-1.5">
+                                    <p class="text-[11px] font-bold text-gray-800 truncate">{{ item.Titulo }}</p>
+                                    <span class="w-1.5 h-1.5 rounded-full bg-blue-500 flex-shrink-0" title="No leída"></span>
+                                </div>
+                                <p v-if="item.Mensaje" class="text-[10px] text-gray-600 truncate">{{ item.Mensaje }}</p>
+                                <p class="text-[9px] text-gray-400 mt-0.5 flex items-center gap-1">
+                                    <i class="far fa-clock"></i>
+                                    {{ formatearFecha(item.FechaCreacion) }}
+                                    <span v-if="item.Tipo?.Nombre" class="ml-1 px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-500 text-[8px] uppercase tracking-wide">
+                                        {{ item.Tipo.Nombre }}
+                                    </span>
+                                </p>
+                            </div>
+
+                            <!-- Botón Leída: NO navega, solo desaparece -->
+                            <button
+                                @click.stop="marcarLeidaPersonalizada(item)"
+                                class="flex-shrink-0 mt-1 px-1.5 sm:px-2 py-1 text-[9px] font-semibold rounded-md bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition"
+                                title="Marcar como leída"
+                            >
+                                <i class="fas fa-check"></i>
+                                <span class="hidden sm:inline ml-0.5">Leída</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
                 <div v-else-if="tabActiva === 'sistema'">
                     <div v-if="notificaciones.modulos.length === 0" class="text-center py-8 text-gray-400">
                         <i class="fas fa-check-circle text-2xl mb-1 block text-emerald-400"></i>
@@ -275,7 +386,6 @@ onUnmounted(() => {
                     </div>
                 </div>
 
-                <!-- TAB: PRODUCTOS -->
                 <div v-else-if="tabActiva === 'productos'">
                     <div v-if="productosPendientes.length === 0" class="text-center py-8 text-gray-400">
                         <i class="fas fa-check-circle text-2xl mb-1 block text-emerald-400"></i>
@@ -298,7 +408,6 @@ onUnmounted(() => {
                     </div>
                 </div>
 
-                <!-- TAB: PRECIOS -->
                 <div v-else-if="tabActiva === 'precios'">
                     <div v-if="preciosPendientes.length === 0" class="text-center py-8 text-gray-400">
                         <i class="fas fa-check-circle text-2xl mb-1 block text-emerald-400"></i>
@@ -348,7 +457,16 @@ onUnmounted(() => {
                 </div>
             </div>
 
-            <!-- FOOTER -->
+            <div v-if="tabActiva === 'personalizadas' && personalizadas.total > 0" class="px-3 py-2 border-t bg-gray-50 text-center flex-shrink-0 flex items-center justify-between gap-2">
+                <span class="text-[10px] text-gray-500">{{ personalizadas.total }} sin leer</span>
+                <button
+                    @click="marcarTodasPersonalizadas"
+                    class="text-[10px] sm:text-xs font-medium transition hover:underline"
+                    :style="{ color: 'var(--color-primary)' }"
+                >
+                    Marcar todas como leídas
+                </button>
+            </div>
             <div v-if="tabActiva === 'productos'" class="px-3 py-2 border-t bg-gray-50 text-center flex-shrink-0">
                 <Link href="/gestion/inventario/productos-aprobacion/pendientes" class="text-[10px] sm:text-xs font-medium transition hover:underline" :style="{ color: 'var(--color-primary)' }">
                     Ver todos los productos <i class="fas fa-arrow-right ml-1 text-[8px]"></i>
