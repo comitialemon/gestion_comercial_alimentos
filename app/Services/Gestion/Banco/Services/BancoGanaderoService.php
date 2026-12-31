@@ -332,7 +332,7 @@ class BancoGanaderoService implements BancoQRInterface
         $data = $this->postConReintentoToken(
             "{$this->baseUrl}/ws-servicio-codigo-qr-empresas/service/v1/qrcode/transactions",
             [
-                'userName'  => $this->username,   // ✅ corregido
+                'userName'  => $this->username,
                 'startDate' => $start,
                 'endDate'   => $end,
                 'apiKey'    => $this->apiKey,
@@ -343,82 +343,36 @@ class BancoGanaderoService implements BancoQRInterface
         $orders = $data['orders'] ?? [];
 
         return array_map(function ($o) {
+            // El banco devuelve los campos en minúscula (qrid, orderstate, etc.)
+            // pero la spec dice camelCase. Aceptamos ambos con fallback.
+            $get = function (string $camel, string $lower) use ($o) {
+                return $o[$camel] ?? $o[$lower] ?? null;
+            };
+
+            $orderStateRaw = $get('orderState', 'orderstate');
+            $payDate       = $get('payDate', 'paydate');
+            $bankName      = $get('bankName', 'bankname');
+
             return [
-                'qrId'          => $o['qrId'] ?? null,
-                'transactionId' => $o['transactionId'] ?? null,
-                'amount'        => $o['amount'] ?? null,
-                'currency'      => $o['currency'] ?? 'BOB',
-                'orderState'    => isset($o['orderState']) ? (int) $o['orderState'] : null,
-                'orderDate'     => $o['orderDate'] ?? null,
-                'payDate'       => $o['payDate'] ?? null,
-                'description'   => $o['reference'] ?? null,
-                'accountReference' => $o['accountReference'] ?? null,
-                'bankCode'      => $o['bankCode'] ?? null,
-                'bankName'      => $o['bankName'] ?? null,
-                'type'          => $o['type'] ?? null,
+                'qrId'             => $get('qrId', 'qrid'),
+                'transactionId'    => $get('transactionId', 'transactionid'),
+                'amount'           => $get('amount', 'amount'),
+                'currency'         => $get('currency', 'currency') ?? 'BOB',
+                'orderState'       => $orderStateRaw !== null ? (int) $orderStateRaw : null,
+                'orderDate'        => $get('orderDate', 'orderdate'),
+                'payDate'          => $payDate,
+                'description'      => $get('reference', 'reference'),
+                'accountReference' => $get('accountReference', 'accountreference'),
+                'bankCode'         => $get('bankCode', 'bankcode'),
+                'bankName'         => $bankName,
+                'type'             => $get('type', 'type'),
+
                 // alias para compatibilidad con la vista (que usa paymentDate/paymentTime)
-                'paymentDate'   => $o['payDate'] ?? null,
-                'paymentTime'   => null,
-                'senderName'    => $o['bankName'] ?? null,
+                'paymentDate'      => $payDate,
+                'paymentTime'      => null,
+                'senderName'       => $bankName,
             ];
         }, $orders);
-    }
-
-    // =========================================================================
-    // VALIDACIONES
-    // =========================================================================
-    protected function validarParametros(
-        float $monto,
-        string $descripcion,
-        ?string $fechaVencimiento,
-        string $moneda
-    ): void {
-        if (strlen($this->accountReference) > self::MAX_ACCOUNT_REFERENCE) {
-            throw new BancoQRException(
-                'La referencia de cuenta excede ' . self::MAX_ACCOUNT_REFERENCE . ' caracteres',
-                'NEGOCIO'
-            );
-        }
-
-        if (empty($this->accountReference)) {
-            throw new BancoQRException('La referencia de cuenta está vacía', 'NEGOCIO');
-        }
-
-        $maxMonto = self::SMN_BOLIVIA * self::MAX_AMOUNT_SMN_MULTIPLIER;
-        if ($monto <= 0) {
-            throw new BancoQRException('El monto debe ser mayor a 0', 'NEGOCIO');
-        }
-        if ($monto > $maxMonto) {
-            throw new BancoQRException(
-                "El monto Bs. {$monto} excede el máximo permitido (Bs. {$maxMonto})",
-                'NEGOCIO'
-            );
-        }
-
-        if (!in_array($moneda, ['BOB', 'USD'])) {
-            throw new BancoQRException('Moneda inválida. Solo BOB o USD', 'NEGOCIO');
-        }
-
-        if (empty($descripcion)) {
-            throw new BancoQRException('La glosa es obligatoria', 'NEGOCIO');
-        }
-
-        if ($fechaVencimiento) {
-            $fechaVencTs = strtotime($fechaVencimiento);
-            $hoyTs = strtotime(date('Y-m-d'));
-
-            if ($fechaVencTs < $hoyTs) {
-                throw new BancoQRException('La fecha de vencimiento no puede ser anterior a hoy', 'NEGOCIO');
-            }
-
-            $maxFechaTs = strtotime('+' . self::MAX_EXPIRATION_YEARS . ' year');
-            if ($fechaVencTs > $maxFechaTs) {
-                throw new BancoQRException(
-                    'La fecha de vencimiento no puede exceder ' . self::MAX_EXPIRATION_YEARS . ' año',
-                    'NEGOCIO'
-                );
-            }
-        }
     }
 
     // =========================================================================
