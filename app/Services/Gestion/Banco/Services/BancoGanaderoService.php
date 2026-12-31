@@ -24,6 +24,7 @@ class BancoGanaderoService implements BancoQRInterface
     private const MAX_AMOUNT_SMN_MULTIPLIER = 5;
     private const SMN_BOLIVIA = 2362;
     private const MAX_EXPIRATION_YEARS = 1;
+    private const TOKEN_CACHE_TTL_DEFAULT = 240; // 4 min (el banco vence ~5 min)
 
     protected BancoCredencial $credencial;
     protected string $baseUrl;
@@ -47,13 +48,8 @@ class BancoGanaderoService implements BancoQRInterface
         $this->timeout = (int) ($credencial->Timeout ?: 20);
         $this->retry = (int) ($credencial->Reintentos ?: 3);
         $this->retryDelay = 1000;
-        $this->tokenCacheTtl = (int) ($credencial->TokenCacheTtl ?: 1500);
+        $this->tokenCacheTtl = (int) ($credencial->TokenCacheTtl ?: self::TOKEN_CACHE_TTL_DEFAULT);
 
-        // ✅ VALIDACIÓN: la ApiKey solo se requiere para OPERAR contra BGAN
-        // (generar QR, consultar estado, anular, listar pagados).
-        // NO se requiere para el webhook (que es en dirección opuesta).
-        // Este service se usa SOLO para operar contra el banco, así que
-        // si falta la ApiKey, fallamos con un mensaje claro.
         if (empty($this->apiKey)) {
             throw new BancoQRException(
                 "La ApiKey del Banco Ganadero no está configurada para la credencial #{$credencial->IdCredencial}. " .
@@ -138,6 +134,63 @@ class BancoGanaderoService implements BancoQRInterface
     }
 
     // =========================================================================
+    // HELPER: POST con reintento automático ante token vencido (401 o COD001)
+    // =========================================================================
+    protected function postConReintentoToken(string $url, array $payload, ?int $timeout = null): array
+    {
+        $token = $this->obtenerToken();
+
+        $response = $this->httpClient($timeout)
+            ->withToken($token)
+            ->post($url, $payload);
+
+        $necesitaRenovar = $response->status() === 401;
+
+        if (!$necesitaRenovar) {
+            $data = $response->json();
+            // El banco devuelve COD001 (token vencido) con HTTP 200
+            if (($data['result'] ?? '') === 'COD001') {
+                $necesitaRenovar = true;
+            }
+        }
+
+        if ($necesitaRenovar) {
+            Log::warning('🔄 Token vencido (401/COD001), renovando y reintentando', [
+                'url' => $url,
+                'IdCredencial' => $this->credencial->IdCredencial,
+            ]);
+
+            $token = $this->renovarToken();
+
+            $response = $this->httpClient($timeout)
+                ->withToken($token)
+                ->post($url, $payload);
+        }
+
+        if (!$response->successful()) {
+            $this->logError('Error HTTP en POST con reintento de token', $response);
+            throw new BancoQRException(
+                'Error de conexión al banco (HTTP ' . $response->status() . ')',
+                'CONEXION',
+                null,
+                $response->status()
+            );
+        }
+
+        $data = $response->json();
+
+        if (($data['result'] ?? '') !== 'COD000') {
+            throw new BancoQRException(
+                'Error del banco [' . ($data['result'] ?? 'N/A') . ']: ' . ($data['message'] ?? 'Desconocido'),
+                'NEGOCIO',
+                $data
+            );
+        }
+
+        return $data;
+    }
+
+    // =========================================================================
     // GENERACIÓN DE QR
     // =========================================================================
     public function generarQR(
@@ -155,8 +208,6 @@ class BancoGanaderoService implements BancoQRInterface
         }
 
         $this->validarParametros($monto, $descripcion, $fechaVencimiento, $moneda);
-
-        $token = $this->obtenerToken();
 
         $fechaVenc = $fechaVencimiento
             ? date('dmY', strtotime($fechaVencimiento))
@@ -179,31 +230,10 @@ class BancoGanaderoService implements BancoQRInterface
 
         Log::info('📤 Generando QR Ganadero', ['transactionId' => $transactionId, 'monto' => $monto]);
 
-        $response = $this->httpClient()
-            ->withToken($token)
-            ->post("{$this->baseUrl}/ws-servicio-codigo-qr-empresas/service/v1/qrcode/collections", $payload);
-
-        if ($response->status() === 401) {
-            $token = $this->renovarToken();
-            $response = $this->httpClient()
-                ->withToken($token)
-                ->post("{$this->baseUrl}/ws-servicio-codigo-qr-empresas/service/v1/qrcode/collections", $payload);
-        }
-
-        if (!$response->successful()) {
-            $this->logError('Error HTTP al generar QR Ganadero', $response);
-            throw new BancoQRException('Error de conexión al generar QR', 'CONEXION', null, $response->status());
-        }
-
-        $data = $response->json();
-
-        if (($data['result'] ?? '') !== 'COD000') {
-            throw new BancoQRException(
-                'Error generando QR [' . ($data['result'] ?? 'N/A') . ']: ' . ($data['message'] ?? 'Desconocido'),
-                'NEGOCIO',
-                $data
-            );
-        }
+        $data = $this->postConReintentoToken(
+            "{$this->baseUrl}/ws-servicio-codigo-qr-empresas/service/v1/qrcode/collections",
+            $payload
+        );
 
         if (empty($data['qrId']) || empty($data['qrImage'])) {
             throw new BancoQRException('QR inválido: falta qrId o qrImage', 'NEGOCIO', $data);
@@ -228,33 +258,15 @@ class BancoGanaderoService implements BancoQRInterface
             return $this->respuestaFakeEstado($qrId);
         }
 
-        $token = $this->obtenerToken();
-
-        $response = $this->httpClient()
-            ->withToken($token)
-            ->post("{$this->baseUrl}/ws-servicio-codigo-qr-empresas/service/v1/qrcode/status", [
+        $data = $this->postConReintentoToken(
+            "{$this->baseUrl}/ws-servicio-codigo-qr-empresas/service/v1/qrcode/status",
+            [
                 'qrId' => $qrId,
                 'userName' => $this->username,
                 'apiKey' => $this->apiKey,
-            ]);
+            ]
+        );
 
-        if ($response->status() === 401) {
-            $token = $this->renovarToken();
-            $response = $this->httpClient()
-                ->withToken($token)
-                ->post("{$this->baseUrl}/ws-servicio-codigo-qr-empresas/service/v1/qrcode/status", [
-                    'qrId' => $qrId,
-                    'userName' => $this->username,
-                    'apiKey' => $this->apiKey,
-                ]);
-        }
-
-        if (!$response->successful()) {
-            $this->logError('Error HTTP al consultar estado Ganadero', $response);
-            throw new BancoQRException('Error al consultar estado', 'CONEXION', null, $response->status());
-        }
-
-        $data = $response->json();
         $orderState = (int) ($data['orderState'] ?? 0);
 
         $statusQRCode = match ($orderState) {
@@ -295,43 +307,14 @@ class BancoGanaderoService implements BancoQRInterface
             return ['result' => 'COD000', 'message' => ''];
         }
 
-        $token = $this->obtenerToken();
-
-        $response = $this->httpClient()
-            ->withToken($token)
-            ->post("{$this->baseUrl}/ws-servicio-codigo-qr-empresas/service/v1/qrcode/cancellations", [
+        return $this->postConReintentoToken(
+            "{$this->baseUrl}/ws-servicio-codigo-qr-empresas/service/v1/qrcode/cancellations",
+            [
                 'qrId'     => $qrId,
-                'userName' => $this->username,   // ✅ corregido
+                'userName' => $this->username,   // ✅ corregido en ambos intentos
                 'apiKey'   => $this->apiKey,
-            ]);
-
-        if ($response->status() === 401) {
-            $token = $this->renovarToken();
-            $response = $this->httpClient()
-                ->withToken($token)
-                ->post("{$this->baseUrl}/ws-servicio-codigo-qr-empresas/service/v1/qrcode/cancellations", [
-                    'qrId' => $qrId,
-                    'username' => $this->username,
-                    'apiKey' => $this->apiKey,
-                ]);
-        }
-
-        if (!$response->successful()) {
-            $this->logError('Error HTTP al anular QR Ganadero', $response);
-            throw new BancoQRException('Error al anular QR', 'CONEXION', null, $response->status());
-        }
-
-        $data = $response->json();
-
-        if (($data['result'] ?? '') !== 'COD000') {
-            throw new BancoQRException(
-                'Error anulando QR: ' . ($data['message'] ?? 'Desconocido'),
-                'NEGOCIO',
-                $data
-            );
-        }
-
-        return $data;
+            ]
+        );
     }
 
     // =========================================================================
@@ -343,44 +326,20 @@ class BancoGanaderoService implements BancoQRInterface
             return [];
         }
 
-        $token = $this->obtenerToken();
         $start = date('dmY', strtotime($startDate));
         $end   = date('dmY', strtotime($endDate ?? $startDate));
 
-        $payload = [
-            'userName'  => $this->username,   // ✅ corregido
-            'startDate' => $start,
-            'endDate'   => $end,
-            'apiKey'    => $this->apiKey,
-        ];
+        $data = $this->postConReintentoToken(
+            "{$this->baseUrl}/ws-servicio-codigo-qr-empresas/service/v1/qrcode/transactions",
+            [
+                'userName'  => $this->username,   // ✅ corregido
+                'startDate' => $start,
+                'endDate'   => $end,
+                'apiKey'    => $this->apiKey,
+            ],
+            30
+        );
 
-        $response = $this->httpClient(30)
-            ->withToken($token)
-            ->post("{$this->baseUrl}/ws-servicio-codigo-qr-empresas/service/v1/qrcode/transactions", $payload);
-
-        if ($response->status() === 401) {
-            $token = $this->renovarToken();
-            $response = $this->httpClient(30)
-                ->withToken($token)
-                ->post("{$this->baseUrl}/ws-servicio-codigo-qr-empresas/service/v1/qrcode/transactions", $payload);
-        }
-
-        if (!$response->successful()) {
-            $this->logError('Error HTTP al listar pagos Ganadero', $response);
-            throw new BancoQRException('Error al listar pagos', 'CONEXION', null, $response->status());
-        }
-
-        $data = $response->json();
-
-        if (($data['result'] ?? '') !== 'COD000') {
-            throw new BancoQRException(
-                'Error listando pagos: ' . ($data['message'] ?? 'Desconocido'),
-                'NEGOCIO',
-                $data
-            );
-        }
-
-        // Normalizamos cada orden al formato que espera el resto del código
         $orders = $data['orders'] ?? [];
 
         return array_map(function ($o) {
@@ -502,7 +461,7 @@ class BancoGanaderoService implements BancoQRInterface
     // =========================================================================
     // HELPERS
     // =========================================================================
-    protected function httpClient(int $timeout = null)
+    protected function httpClient(?int $timeout = null)
     {
         return Http::timeout($timeout ?? $this->timeout)
             ->retry($this->retry, $this->retryDelay, function ($exception, $request) {
