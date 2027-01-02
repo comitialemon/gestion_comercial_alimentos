@@ -309,12 +309,6 @@ onMounted(() => {
                         >
                             <i class="fas fa-plus text-[10px]"></i> Nuevo Contrato
                         </button>
-                        <button
-                            @click="irANuevoPedido"
-                            class="bg-white hover:bg-gray-50 border border-gray-200 text-gray-700 px-3 py-1.5 rounded-md text-xs font-medium transition flex items-center gap-1.5 shadow-sm"
-                        >
-                            <i class="fas fa-arrow-left text-[10px]"></i> Ir a Pedidos
-                        </button>
                     </div>
                 </div>
 

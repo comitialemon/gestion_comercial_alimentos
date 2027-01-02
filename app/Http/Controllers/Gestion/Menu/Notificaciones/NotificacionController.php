@@ -15,6 +15,7 @@ class NotificacionController extends Controller
     {
         $operadorId = $request->session()->get('operador_id');
         $clienteId  = $request->session()->get('cliente_id');
+        $sucursalId = $request->session()->get('sucursal_id');
 
         if (!$operadorId || !$clienteId) {
             return response()->json(['total' => 0, 'modulos' => []]);
@@ -40,6 +41,7 @@ class NotificacionController extends Controller
         // ============================================================
         if (in_array('CALIDAD', $roles, true)) {
             $reclamosPendientes = Reclamo::where('IdCliente', $clienteId)
+                ->when($sucursalId, fn ($q) => $q->where('IdSucursal', $sucursalId))
                 ->whereIn('Estado', ['Pendiente de Revisión', 'En Revisión'])
                 ->with(['pedido.cliente'])
                 ->orderBy('FechaCreacion', 'desc')
@@ -47,6 +49,7 @@ class NotificacionController extends Controller
                 ->get();
 
             $totalCalidad = Reclamo::where('IdCliente', $clienteId)
+                ->when($sucursalId, fn ($q) => $q->where('IdSucursal', $sucursalId))
                 ->whereIn('Estado', ['Pendiente de Revisión', 'En Revisión'])
                 ->count();
 
@@ -77,6 +80,7 @@ class NotificacionController extends Controller
         // ============================================================
         if (in_array('TESORERIA', $roles, true)) {
             $devolucionesPendientes = Reclamo::where('IdCliente', $clienteId)
+                ->when($sucursalId, fn ($q) => $q->where('IdSucursal', $sucursalId))
                 ->where('Estado', 'Aprobado por Calidad')
                 ->with(['pedido.cliente'])
                 ->orderBy('FechaActualizacion', 'desc')
@@ -84,6 +88,7 @@ class NotificacionController extends Controller
                 ->get();
 
             $totalTesoreria = Reclamo::where('IdCliente', $clienteId)
+                ->when($sucursalId, fn ($q) => $q->where('IdSucursal', $sucursalId))
                 ->where('Estado', 'Aprobado por Calidad')
                 ->count();
 
@@ -114,6 +119,7 @@ class NotificacionController extends Controller
         // ============================================================
         if (in_array('CAMARA', $roles, true)) {
             $pedidosPendientes = PedidoCliente::where('IdCliente', $clienteId)
+                ->when($sucursalId, fn ($q) => $q->where('IdSucursal', $sucursalId))
                 ->whereRaw('TRIM(EstadoPedido) = ?', ['Pendiente'])
                 ->with(['cliente', 'sucursal', 'operador'])
                 ->orderBy('FechaPedido', 'desc')
@@ -121,6 +127,7 @@ class NotificacionController extends Controller
                 ->get();
 
             $totalCamara = PedidoCliente::where('IdCliente', $clienteId)
+                ->when($sucursalId, fn ($q) => $q->where('IdSucursal', $sucursalId))
                 ->whereRaw('TRIM(EstadoPedido) = ?', ['Pendiente'])
                 ->count();
 
@@ -151,6 +158,7 @@ class NotificacionController extends Controller
         // ============================================================
         if (in_array('DISTRIBUCION', $roles, true)) {
             $pedidosDespacho = PedidoCliente::where('IdCliente', $clienteId)
+                ->when($sucursalId, fn ($q) => $q->where('IdSucursal', $sucursalId))
                 ->whereRaw('TRIM(EstadoPedido) = ?', ['En Distribución'])
                 ->with(['cliente', 'sucursal', 'operador'])
                 ->orderBy('FechaPedido', 'desc')
@@ -158,6 +166,7 @@ class NotificacionController extends Controller
                 ->get();
 
             $totalDespacho = PedidoCliente::where('IdCliente', $clienteId)
+                ->when($sucursalId, fn ($q) => $q->where('IdSucursal', $sucursalId))
                 ->whereRaw('TRIM(EstadoPedido) = ?', ['En Distribución'])
                 ->count();
 
@@ -186,9 +195,11 @@ class NotificacionController extends Controller
         // ============================================================
         // 5. 🔥 PRECIOS PENDIENTES (cambios de precio por aprobar)
         // ============================================================
-        $solicitudesPrecio = \App\Models\Gestion\Inventario\PrecioSolicitud::whereHas('votos', function ($q) use ($operadorId) {
+        $solicitudesPrecio = \App\Models\Gestion\Inventario\PrecioSolicitud::where('IdCliente', $clienteId)
+            ->when($sucursalId, fn ($q) => $q->where('IdSucursal', $sucursalId))
+            ->whereHas('votos', function ($q) use ($operadorId) {
                 $q->where('IdOperadorAprobador', $operadorId)
-                ->where('Estado', 'pendiente');
+                  ->where('Estado', 'pendiente');
             })
             ->with(['producto', 'detalles', 'votos' => function ($q) use ($operadorId) {
                 $q->where('IdOperadorAprobador', $operadorId);
@@ -197,9 +208,11 @@ class NotificacionController extends Controller
             ->limit(5)
             ->get();
 
-        $totalPrecios = \App\Models\Gestion\Inventario\PrecioSolicitud::whereHas('votos', function ($q) use ($operadorId) {
+        $totalPrecios = \App\Models\Gestion\Inventario\PrecioSolicitud::where('IdCliente', $clienteId)
+            ->when($sucursalId, fn ($q) => $q->where('IdSucursal', $sucursalId))
+            ->whereHas('votos', function ($q) use ($operadorId) {
                 $q->where('IdOperadorAprobador', $operadorId)
-                ->where('Estado', 'pendiente');
+                  ->where('Estado', 'pendiente');
             })
             ->count();
 
@@ -232,6 +245,7 @@ class NotificacionController extends Controller
 
         return response()->json($notificaciones);
     }
+
     /**
      * Arma el subtítulo del pedido:
      * - Operador: {NombreOperador} · {NombreSucursal}
