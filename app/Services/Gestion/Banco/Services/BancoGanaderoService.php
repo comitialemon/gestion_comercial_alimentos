@@ -383,7 +383,62 @@ class BancoGanaderoService implements BancoQRInterface
             ];
         }, $orders);
     }
+        // =========================================================================
+    // VALIDACIONES
+    // =========================================================================
+    protected function validarParametros(
+        float $monto,
+        string $descripcion,
+        ?string $fechaVencimiento,
+        string $moneda
+    ): void {
+        if (strlen($this->accountReference) > self::MAX_ACCOUNT_REFERENCE) {
+            throw new BancoQRException(
+                'La referencia de cuenta excede ' . self::MAX_ACCOUNT_REFERENCE . ' caracteres',
+                'NEGOCIO'
+            );
+        }
 
+        if (empty($this->accountReference)) {
+            throw new BancoQRException('La referencia de cuenta está vacía', 'NEGOCIO');
+        }
+
+        $maxMonto = self::SMN_BOLIVIA * self::MAX_AMOUNT_SMN_MULTIPLIER;
+        if ($monto <= 0) {
+            throw new BancoQRException('El monto debe ser mayor a 0', 'NEGOCIO');
+        }
+        if ($monto > $maxMonto) {
+            throw new BancoQRException(
+                "El monto Bs. {$monto} excede el máximo permitido (Bs. {$maxMonto})",
+                'NEGOCIO'
+            );
+        }
+
+        if (!in_array($moneda, ['BOB', 'USD'])) {
+            throw new BancoQRException('Moneda inválida. Solo BOB o USD', 'NEGOCIO');
+        }
+
+        if (empty($descripcion)) {
+            throw new BancoQRException('La glosa es obligatoria', 'NEGOCIO');
+        }
+
+        if ($fechaVencimiento) {
+            $fechaVencTs = strtotime($fechaVencimiento);
+            $hoyTs = strtotime(date('Y-m-d'));
+
+            if ($fechaVencTs < $hoyTs) {
+                throw new BancoQRException('La fecha de vencimiento no puede ser anterior a hoy', 'NEGOCIO');
+            }
+
+            $maxFechaTs = strtotime('+' . self::MAX_EXPIRATION_YEARS . ' year');
+            if ($fechaVencTs > $maxFechaTs) {
+                throw new BancoQRException(
+                    'La fecha de vencimiento no puede exceder ' . self::MAX_EXPIRATION_YEARS . ' año',
+                    'NEGOCIO'
+                );
+            }
+        }
+    }
     // =========================================================================
     // MODO FAKE
     // =========================================================================
