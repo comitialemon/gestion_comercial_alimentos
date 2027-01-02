@@ -218,7 +218,16 @@ const actualizandoPedidos = ref(false)
 const actualizarPedidos = () => {
     if (actualizandoPedidos.value) return
     router.reload({
-        only: ['pedidos', 'cantidadPendientes', 'alcanzoLimitePendientes', 'tienePedidoEsperandoPago', 'pedidoEsperandoPago'],
+        only: [
+            'pedidos',
+            'cantidadPendientes',
+            'alcanzoLimitePendientes',
+            'tienePedidoEsperandoPago',
+            'pedidoEsperandoPago',
+            'puedeHacerPedidos',
+            'razonNoPuedePedir',
+            'tieneBorradorActivo',
+        ],
         onStart: () => { actualizandoPedidos.value = true },
         onFinish: () => { actualizandoPedidos.value = false },
         onSuccess: () => toast?.success('Actualizado', 'Pedidos refrescados correctamente'),

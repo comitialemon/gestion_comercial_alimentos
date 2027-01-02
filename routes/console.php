@@ -71,3 +71,15 @@ Schedule::command('horneados:reiniciar-dia')
     ->onFailure(function () {
         \Log::error('❌ Reinicio diario de horneados falló');
     });
+// ============================================================
+// 🔥 VENCER CONTRATOS PEDIDO CLIENTES (12:05)
+// ============================================================
+Schedule::command('contratos:vencer-pedidos-clientes')
+    ->dailyAt('12:25')
+    ->timezone('America/La_Paz')
+    ->onSuccess(function () {
+        \Log::info('✅ Vencimiento de contratos PedidoClientes completado');
+    })
+    ->onFailure(function () {
+        \Log::error('❌ Vencimiento de contratos PedidoClientes falló');
+    });

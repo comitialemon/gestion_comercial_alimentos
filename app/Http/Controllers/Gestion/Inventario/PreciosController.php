@@ -375,9 +375,9 @@ class PreciosController extends Controller
         $pdf->AddPage();
         
         // Encabezado
-        $pdf->SetFont('helvetica', 'B', 12);
+        $pdf->SetFont('helvetica', 'B', 9);
         $pdf->SetTextColor(100, 100, 100);
-        $pdf->Cell(0, 5, 'EMPRESA DE ALIMENTOS', 0, 1, 'R');
+        $pdf->Cell(0, 5, 'Generado por plataforma', 0, 1, 'R');
         $pdf->Ln(8);
 
         // Carta
@@ -576,9 +576,9 @@ class PreciosController extends Controller
         $pdf->AddPage();
         
         // Encabezado
-        $pdf->SetFont('helvetica', 'B', 12);
+        $pdf->SetFont('helvetica', 'B', 10);
         $pdf->SetTextColor(100, 100, 100);
-        $pdf->Cell(0, 5, 'EMPRESA DE ALIMENTOS', 0, 1, 'R');
+        $pdf->Cell(0, 5, 'Generado por plataforma', 0, 1, 'R');
         $pdf->Ln(8);
 
         // Carta

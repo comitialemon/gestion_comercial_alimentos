@@ -380,7 +380,11 @@ class PedidoClienteController extends Controller
         $limitePendientes   = $this->obtenerLimitePendientesDelGrupo($grupoCliente);
         $alcanzoLimite      = $limitePendientes > 0 && $cantidadPendientes >= $limitePendientes;
 
-        if ($alcanzoLimite) {
+        // 🔥 PRIORIDAD 1: Contrato vigente
+        if (!$this->operadorTieneContratoVigente()) {
+            $puedeHacerPedidos = false;
+            $razonNoPuedePedir = $this->mensajeContratoVencido();
+        } elseif ($alcanzoLimite) {
             $puedeHacerPedidos = false;
             $razonNoPuedePedir = $this->mensajeLimitePendientes($cantidadPendientes, $limitePendientes);
         } elseif (!$grupoCliente) {
@@ -455,6 +459,12 @@ class PedidoClienteController extends Controller
         if (!$clienteId || !$sucursalId) {
             return redirect()->route('operacion.pedidos-clientes.pedidos.index')
                 ->with('error', 'Tu sesión expiró. Por favor, vuelve a iniciar sesión.');
+        }
+
+        // 🔥 VALIDACIÓN: Contrato vigente (bloqueo real por URL directa)
+        if (!$this->operadorTieneContratoVigente()) {
+            return redirect()->route('operacion.pedidos-clientes.pedidos.index')
+                ->with('error', $this->mensajeContratoVencido());
         }
 
         // 🔥 VALIDACIÓN: Si hay un pedido "Esperando Pago", redirigir a su review
@@ -4360,5 +4370,64 @@ class PedidoClienteController extends Controller
             'subtotal' => $subtotal,
             'total_con_envio' => round($subtotal + $costoEnvio, 2),
         ]);
+    }
+    // ============================================================
+    // HELPERS DE CONTRATO VIGENTE DEL OPERADOR
+    // ============================================================
+    private function getContratoVigenteDelOperador(): ?\App\Models\Operacion\Pedidos\ClientesMayoristas\PedidoClienteContrato
+    {
+        $idIdentificador = $this->getIdIdentificadorOperador();
+        $clienteId       = session('cliente_id');
+
+        if (!$idIdentificador || !$clienteId) {
+            return null;
+        }
+
+        return \App\Models\Operacion\Pedidos\ClientesMayoristas\PedidoClienteContrato::vigenteActual(
+            (int) $clienteId,
+            (int) $idIdentificador
+        );
+    }
+
+    private function operadorTieneContratoVigente(): bool
+    {
+        return $this->getContratoVigenteDelOperador() !== null;
+    }
+
+    private function mensajeContratoVencido(): string
+    {
+        $clienteId       = session('cliente_id');
+        $idIdentificador = $this->getIdIdentificadorOperador();
+
+        $contratos = \App\Models\Operacion\Pedidos\ClientesMayoristas\PedidoClienteContrato::porCliente($clienteId)
+            ->porIdentificador((int) $idIdentificador)
+            ->get();
+
+        if ($contratos->isEmpty()) {
+            return "No tienes un contrato registrado con la empresa.\n\n📞 Contacta al administrador para crear uno.";
+        }
+
+        // Calcular la fecha de terminación real de cada contrato
+        $ultimo = $contratos->map(function ($c) {
+            if ($c->Estado === \App\Models\Operacion\Pedidos\ClientesMayoristas\PedidoClienteContrato::ESTADO_CANCELADO && $c->FechaCancelacion) {
+                $fechaTermino = $c->FechaCancelacion;
+            } else {
+                $fechaTermino = $c->FechaFin;
+            }
+            return [
+                'contrato'     => $c,
+                'fechaTermino' => $fechaTermino,
+            ];
+        })
+        ->sortByDesc(fn($item) => $item['fechaTermino'])
+        ->first();
+
+        $fecha = $ultimo['fechaTermino']?->format('d/m/Y') ?? 'sin fecha';
+
+        if ($ultimo['contrato']->Estado === \App\Models\Operacion\Pedidos\ClientesMayoristas\PedidoClienteContrato::ESTADO_CANCELADO) {
+            return "Tu contrato con la empresa fue cancelado el {$fecha}.\n\n📞 Contacta al administrador para renovarlo.";
+        }
+
+        return "Tu contrato con la empresa terminó el {$fecha}.\n\n📞 Contacta al administrador para renovarlo.";
     }
 }

@@ -859,7 +859,36 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
                 Route::get('/{id}/disponibilidad-dias', [ProductoVentaController::class, 'getDisponibilidadDias'])->name('gestion.productos-venta.disponibilidad-dias');
                 Route::post('/disponibilidad-dias', [ProductoVentaController::class, 'guardarDisponibilidadDias'])->name('gestion.productos-venta.guardar-disponibilidad-dias');
             });
+            // ========== RUTAS SIMPLE (SOLO CREAR + VISUALIZAR) ==========
+            Route::prefix('productos-venta-simple')->group(function () {
+                // ========== RUTAS ESTÁTICAS (SIN PARÁMETROS) ==========
+                Route::get('/', [ProductoVentaController::class, 'indexSimple'])
+                    ->name('gestion.productos-venta-simple.index');
+                Route::get('/create', [ProductoVentaController::class, 'createSimple'])
+                    ->name('gestion.productos-venta-simple.create');
+                Route::post('/', [ProductoVentaController::class, 'store'])
+                    ->name('gestion.productos-venta-simple.store');
 
+                // 🔥 RUTAS DE VERIFICACIÓN (DEBEN IR ANTES DE LAS RUTAS CON {id})
+                Route::get('/verificar-aprobador', [ProductoVentaController::class, 'verificarAprobador'])
+                    ->name('gestion.productos-venta-simple.verificar-aprobador');
+                Route::post('/verificar-composicion', [ProductoVentaController::class, 'verificarComposicion'])
+                    ->name('gestion.productos-venta-simple.verificar-composicion');
+
+                // ========== RUTAS CON PARÁMETROS {id} (AL FINAL) ==========
+                Route::get('/{id}/edit', [ProductoVentaController::class, 'editSimple'])
+                    ->name('gestion.productos-venta-simple.edit');
+                Route::post('/{id}/enviar-aprobacion', [ProductoVentaController::class, 'enviarAprobacion'])
+                    ->name('gestion.productos-venta-simple.enviar-aprobacion');
+
+                // ========== RUTAS DE DETALLE (reutilizadas) ==========
+                Route::post('/detalle', [ProductoVentaController::class, 'storeDetalle'])
+                    ->name('gestion.productos-venta-simple.detalle.store');
+                Route::put('/detalle/{id}', [ProductoVentaController::class, 'updateDetalle'])
+                    ->name('gestion.productos-venta-simple.detalle.update');
+                Route::delete('/detalle/{id}', [ProductoVentaController::class, 'destroyDetalle'])
+                    ->name('gestion.productos-venta-simple.detalle.destroy');
+            });
             // Productos Aprobación Config
             Route::prefix('productos-aprobacion')->group(function () {
                 Route::get('/config', [ProductoAprobacionConfigController::class, 'index'])->name('gestion.productos-aprobacion.config');
@@ -1526,6 +1555,25 @@ Route::middleware(['auth.operador','verificar.fecha'])->group(function () {
             Route::prefix('clientes-mayoristas')
                 ->middleware(['prevent.inertia.cache'])
                 ->group(function () {
+                    // ============================================================
+                    // CONTRATOS
+                    // ============================================================
+                    Route::prefix('contratos')->group(function () {
+                        Route::get('/', [\App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\PedidoClienteContratoController::class, 'index'])
+                            ->name('operacion.pedidos.clientes-mayoristas.contratos.index');
+
+                        Route::post('/', [\App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\PedidoClienteContratoController::class, 'store'])
+                            ->name('operacion.pedidos.clientes-mayoristas.contratos.store');
+
+                        Route::get('/{id}', [\App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\PedidoClienteContratoController::class, 'show'])
+                            ->name('operacion.pedidos.clientes-mayoristas.contratos.show');
+
+                        Route::put('/{id}', [\App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\PedidoClienteContratoController::class, 'update'])
+                            ->name('operacion.pedidos.clientes-mayoristas.contratos.update');
+
+                        Route::post('/{id}/cancelar', [\App\Http\Controllers\Operacion\Pedidos\ClientesMayoristas\PedidoClienteContratoController::class, 'cancelar'])
+                            ->name('operacion.pedidos.clientes-mayoristas.contratos.cancelar');
+                    });
                 // ============================================================
                 // BILLETERAS
                 // ============================================================

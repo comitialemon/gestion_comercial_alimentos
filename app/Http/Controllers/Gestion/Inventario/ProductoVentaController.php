@@ -1803,4 +1803,180 @@ class ProductoVentaController extends Controller
     }
 
 
+    /**
+     * 🔥 NUEVO: Vista de creación simple (solo tab Detalle)
+     * Reutiliza la misma lógica de create() pero renderiza CreateSimple.vue
+     */
+    public function createSimple()
+    {
+        $clienteId = session('cliente_id');
+        $sucursalId = session('cliente_sucursal_id');
+        $operadorId = session('operador_id');
+
+        // Si ya tiene un borrador, redirigir a editarlo (igual que create())
+        $productoBorrador = ProductoVenta::where('IdCliente', $clienteId)
+            ->where('IdSucursal', $sucursalId)
+            ->where('IdOperadorInserta', $operadorId)
+            ->where('estado_aprobacion', ProductoVenta::APROBACION_BORRADOR)
+            ->first();
+
+        if ($productoBorrador) {
+            return redirect()->route('gestion.productos-venta-simple.edit', $productoBorrador->IdDetalleProducto)
+                ->with('info', 'Tienes un producto en borrador. Continúa editándolo.');
+        }
+
+        $categorias = CategoriaProducto::porContexto()
+            ->orderBy('orden')
+            ->get();
+
+        $sucursales = ClienteSucursal::where('IdCliente', $clienteId)
+            ->where('ActivoInactivo', 0)
+            ->orderBy('Nombre')
+            ->get(['IdClienteSucursal as id', 'Nombre as nombre', 'NumeroSucursal']);
+
+        $identificadores = Identificador::orderBy('Nombre')
+            ->get(['IdIdentificador as id', 'CI_NIT as ci', 'Nombre as nombre']);
+
+        $productosInventario = ProductoDetalle::porContexto()
+            ->where('ActivoInactivo', 0)
+            ->orderBy('Codigo')
+            ->get(['IdProducto as id', 'Codigo', 'Descripcion']);
+
+        return Inertia::render('Gestion/Inventario/ProductosVenta/CreateSimple', [
+            'categorias' => $categorias,
+            'sucursales' => $sucursales,
+            'identificadores' => $identificadores,
+            'productosInventario' => $productosInventario,
+            'clienteId' => $clienteId,
+        ]);
+    }
+    /**
+    * 🔥 NUEVO: Vista de listado simple (solo visualización, sin editar/eliminar/activar)
+    * Reutiliza la misma lógica de index() pero renderiza IndexSimple.vue
+    */
+    public function indexSimple(Request $request)
+    {
+        $clienteId = session('cliente_id');
+
+        $query = ProductoVenta::where('IdCliente', $clienteId)
+            ->with(['categoria', 'imagenes']);
+
+        if ($request->filled('estado') && $request->estado !== '') {
+            $query->where('ActivoInactivo', $request->estado);
+        }
+
+        if ($request->filled('categorias')) {
+            $categoriasArray = explode(',', $request->categorias);
+            $query->whereIn('id_categoria', $categoriasArray);
+        }
+
+        if ($request->filled('aprobacion') && $request->aprobacion !== '') {
+            $query->where('estado_aprobacion', $request->aprobacion);
+        }
+
+        if ($request->filled('search')) {
+            $search = $request->search;
+            $query->where(function ($q) use ($search) {
+                $q->where('Codigo', 'like', "%{$search}%")
+                    ->orWhere('Detalle', 'like', "%{$search}%");
+            });
+        }
+
+        $productos = $query->orderBy('Detalle')->paginate(20)->withQueryString();
+
+        // Agregar imagen principal para cada producto
+        foreach ($productos as $producto) {
+            $imagenPrincipal = $producto->imagenes->firstWhere('EsPrincipal', true)
+                ?? $producto->imagenes->first();
+
+            if ($imagenPrincipal) {
+                $producto->imagen_url = $imagenPrincipal->url_thumbnail;
+                $producto->ImagenProducto = $imagenPrincipal->RutaThumbnail;
+            } else {
+                $producto->imagen_url = null;
+            }
+        }
+
+        $categorias = CategoriaProducto::porContexto()
+            ->orderBy('orden')
+            ->get()
+            ->map(function ($categoria) use ($clienteId, $request) {
+                $query = ProductoVenta::where('IdCliente', $clienteId)
+                    ->where('id_categoria', $categoria->id_categoria);
+
+                if ($request->filled('search')) {
+                    $search = $request->search;
+                    $query->where(function ($q) use ($search) {
+                        $q->where('Codigo', 'like', "%{$search}%")
+                            ->orWhere('Detalle', 'like', "%{$search}%");
+                    });
+                }
+
+                if ($request->filled('estado') && $request->estado !== '') {
+                    $query->where('ActivoInactivo', $request->estado);
+                }
+
+                $categoria->productos_count = $query->count();
+                return $categoria;
+            });
+
+        $totalProductos = ProductoVenta::where('IdCliente', $clienteId)->count();
+        $totalActivos = ProductoVenta::where('IdCliente', $clienteId)
+            ->where('ActivoInactivo', ProductoVenta::COMERCIAL_ACTIVO)->count();
+        $totalInactivos = ProductoVenta::where('IdCliente', $clienteId)
+            ->where('ActivoInactivo', ProductoVenta::COMERCIAL_INACTIVO)->count();
+
+        return Inertia::render('Gestion/Inventario/ProductosVenta/IndexSimple', [
+            'productos' => $productos,
+            'categorias' => $categorias,
+            'totalProductos' => $totalProductos,
+            'totalActivos' => $totalActivos,
+            'totalInactivos' => $totalInactivos,
+            'filtros' => [
+                'estado' => $request->estado,
+                'categorias' => $request->categorias,
+                'aprobacion' => $request->aprobacion,
+                'search' => $request->search,
+            ],
+        ]);
+    }
+    /**
+     * 🔥 NUEVO: Editar borrador en modo simple (solo tab Detalle)
+     * Reutiliza la misma lógica de edit() pero renderiza CreateSimple.vue
+     */
+    public function editSimple($id)
+    {
+        $clienteId = session('cliente_id');
+
+        $producto = ProductoVenta::where('IdCliente', $clienteId)
+            ->with(['categoria', 'imagenes'])
+            ->findOrFail($id);
+
+        if ($producto->imagenes->isNotEmpty()) {
+            $principal = $producto->imagenes->firstWhere('EsPrincipal', true) ?? $producto->imagenes->first();
+            $producto->ImagenProducto = $principal->RutaThumbnail;
+        }
+
+        $detalles = RelacionVentaDetalle::where('IdDetalleProducto', $id)
+            ->with('producto')
+            ->get();
+
+        $categorias = CategoriaProducto::porContexto()
+            ->orderBy('orden')
+            ->get();
+
+        $productosInventario = ProductoDetalle::porContexto()
+            ->where('ActivoInactivo', 0)
+            ->orderBy('Codigo')
+            ->get(['IdProducto as id', 'Codigo', 'Descripcion']);
+
+        return Inertia::render('Gestion/Inventario/ProductosVenta/CreateSimple', [
+            'producto' => $producto,
+            'detalles' => $detalles,
+            'categorias' => $categorias,
+            'productosInventario' => $productosInventario,
+            'editando' => true,
+            'clienteId' => $clienteId,
+        ]);
+    }
 }
